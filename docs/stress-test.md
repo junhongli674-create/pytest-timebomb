@@ -43,10 +43,10 @@ Run in GitHub Actions with Python 3.13 on Linux, by `.github/workflows/stress.ym
   further ahead than any date tried.
 - Three of dateutil's tests fail in this setup without the plugin too. They depend on the computer's time zone files.
 
-**One test wasn't reported, but was listed as failing once**, in the first of two full runs. arrow's `test_timestamp` compares a rounded number with
-one that is cut off. By our sums, they differ for about one time in four between January 2038 and May 2041, and never
-today. It failed on one of the dates tried and passed when that was repeated, so the plugin treated it as flaky, which
-it is on those dates.
+**One test wasn't reported, but was listed as failing once**, in the first of two full runs. arrow's `test_timestamp`
+compares a rounded number with one that is cut off. By our sums, they differ for about one time in four between
+January 2038 and May 2041, and never today. It failed on one of the dates tried and passed when that was repeated, so
+the plugin treated it as flaky, which it is on those dates.
 
 ## What went wrong, and was fixed
 
@@ -73,7 +73,7 @@ test time. That's what the table above shows, apart from arrow: its normal run m
 don't. Python and pytest also have to start each time, which shows most in a very quick suite.
 
 Each time bomb adds short runs of just the failing tests, to find its first date and confirm it. The sample suite is
-an extreme case: 32 results on 32 different tests took 224 reruns and 80 seconds with three pytest-xdist workers on a
+an extreme case: finding dates for 32 tests took 223 reruns and 74 seconds with three pytest-xdist workers on a
 desktop PC.
 
 pytest-xdist helps: on the same PC, 1,000 made-up tests of 0.02 seconds each took 21 seconds plus 83 for the check,
