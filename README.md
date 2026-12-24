@@ -146,6 +146,7 @@ pytest --timebomb-at defaults --timebomb-at year-end
 | --- | --- |
 | `tomorrow`, `10d`, `2w`, `6m`, `1y` | That far from now |
 | `leap-day` | The next 29 February |
+| `month-end` | The last minute of the month |
 | `year-end` | The last minute of the year |
 | `dst:Europe/London` | 30 minutes before and after each of the next two clock changes in that time zone |
 | `2030-01-31`, `2030-01-31T18:00` | A fixed date, which is skipped once it has gone by |
