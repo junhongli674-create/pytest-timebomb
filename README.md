@@ -11,7 +11,7 @@ This is a new project. It isn't on PyPI yet, and its options and output may stil
 
 ## Quick start
 
-You need Python 3.11 or newer and pytest 8 or newer. Install it where your tests run:
+You need Python 3.11 or newer and pytest 8 or newer, on Linux, macOS or Windows. Install it where your tests run:
 
 ```console
 pip install git+https://github.com/opensourcedragon/pytest-timebomb

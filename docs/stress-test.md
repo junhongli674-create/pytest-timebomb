@@ -6,7 +6,7 @@ Results from 24 December 2026, for the version in development on that day.
 
 `tests/sample` is a small made-up project. It runs with the clock set to 20 January 2027, on the default dates, the
 last minute of the year and the next clock changes in London. `tests/test_sample.py` checks the result in CI on
-Linux and Windows, with and without pytest-xdist.
+Linux, Windows and macOS, with and without pytest-xdist.
 
 | | Planted | Result |
 | --- | --- | --- |
