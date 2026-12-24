@@ -35,6 +35,10 @@ test_token.py::test_token_is_valid passes now, first fails on 2027-06-01
 
 It works with pytest-xdist, so `pytest --timebomb -n auto` runs the reruns in parallel too.
 
+Expect the check to add about four times your normal test time, one run for each of the four dates. In five public
+projects it added between 1.3 and 4.6 times. Each time bomb adds some short runs of just the failing tests. The
+[stress test results](docs/stress-test.md) have the details.
+
 ## Choosing dates
 
 Use `--timebomb-at` once for each date. It replaces the default dates.
