@@ -98,7 +98,7 @@ def test_dates_that_have_gone_by_are_kept_apart() -> None:
         ("99999y", "more than 100 years ahead"),
         ("99999w", "more than 100 years ahead"),
         ("9999-01-01", "more than 100 years ahead"),
-        ("dst:", "time zone"),
+        ("dst:", "dst: needs a time zone after it"),
         ("dst:Mars/Base", "unknown time zone 'Mars/Base'"),
         ("dst:../../etc/passwd", "can't load the time zone"),
         ("dst:Asia/Tokyo", "the clocks don't change in Asia/Tokyo"),

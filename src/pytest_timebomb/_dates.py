@@ -117,6 +117,8 @@ def parse(spec: str, now: datetime) -> list[Moment]:
 
     if spec.startswith("dst:"):
         zone_name = spec.removeprefix("dst:")
+        if not zone_name:
+            raise DateError("dst: needs a time zone after it, such as dst:Europe/London")
         half_hour = timedelta(minutes=30)
         return [
             Moment(f"30 minutes {side} a clock change in {zone_name}", when)

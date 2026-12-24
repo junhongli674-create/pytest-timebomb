@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -40,6 +41,8 @@ class Report:
     tests: dict[str, TestInfo] = field(default_factory=dict)
     outcome: Outcome = field(default_factory=Outcome)
     past_dates: list[str] = field(default_factory=list)
+    dates_not_needed: bool = False
+    """Whether every test had failed before the last date was reached."""
     reruns: int = 0
     seconds: float = 0
 
@@ -57,10 +60,17 @@ class Report:
         outcome = self.outcome
         for bomb in self.time_bombs:
             terminal.write_line(f"{bomb.test} {_headline(bomb)}", red=True)
-            terminal.write_line(f"    clock at {_minute(bomb.fails_at)}: {main_error(bomb.error)}")
+            place = f" ({where})" if (where := place_of_error(bomb.error)) else ""
+            terminal.write_line(
+                f"    clock at {show_minute(bomb.fails_at)}: {main_error(bomb.error)}{place}"
+            )
+            if terminal.verbosity > 0:
+                for line in bomb.error.splitlines():
+                    terminal.write_line(f"    | {line}".rstrip())
             if self.tests[bomb.test].accepted == "":
                 terminal.write_line(
-                    "    Its timebomb_ok marker is ignored because it has no reason."
+                    "    Its timebomb_ok marker is ignored because it has no reason. Write "
+                    '@pytest.mark.timebomb_ok(reason="...")'
                 )
         for bomb in self.accepted:
             reason = self.tests[bomb.test].accepted
@@ -87,13 +97,23 @@ class Report:
         else:
             count = len(self.time_bombs)
             found = f"{count} found" if count else "None found"
+            if self.accepted:
+                found += f", apart from {len(self.accepted)} accepted"
+            if missing := len(outcome.not_checked):
+                tests = "1 test" if missing == 1 else f"{missing} tests"
+                found += f", but {tests} couldn't be checked on every date"
             dates_tried = _join_dates([moment.when for moment in outcome.tried])
+            if self.dates_not_needed:
+                dates_tried += " (every test had failed by then, so later dates weren't needed)"
             terminal.write_line(
                 f"{found}. Dates tried: {dates_tried}. "
                 f"{self.reruns} reruns took {self.seconds:.1f}s",
-                green=not count,
+                green=not count and not missing,
+                yellow=not count and bool(missing),
                 red=bool(count),
             )
+        if self.time_bombs and terminal.verbosity <= 0:
+            terminal.write_line("Add -v to see each error in full.")
 
     def write_annotations(self, terminal: pytest.TerminalReporter) -> None:
         """Ask GitHub Actions to show each time bomb next to its test."""
@@ -169,8 +189,17 @@ def main_error(text: str) -> str:
     return lines[-1].strip() if lines else "no error text"
 
 
-def _minute(when: datetime) -> str:
-    return f"{when:%Y-%m-%d %H:%M}"
+def place_of_error(text: str) -> str:
+    """Return the file and line of the failure, if pytest's description has them."""
+    places = re.findall(r"^(?!E )(\S.*?:\d+): \S", text, re.MULTILINE)
+    return str(places[-1]) if places else ""
+
+
+def show_minute(when: datetime) -> str:
+    """Include the offset from UTC only if this time happens twice, as when clocks go back."""
+    text = f"{when:%Y-%m-%d %H:%M}"
+    first, second = (when.replace(fold=fold).astimezone().utcoffset() for fold in (0, 1))
+    return text if first == second else f"{text} UTC{when.astimezone():%z}"
 
 
 def _iso(when: datetime) -> str:

@@ -181,6 +181,7 @@ class Finder:
                     outcome.problem = "it was interrupted"
                     session.exitstatus = pytest.ExitCode.INTERRUPTED
                 report.reruns = runner.count
+                report.dates_not_needed = len(outcome.tried) < len(moments)
             report.seconds = time.monotonic() - started
 
         if self.json_path:
@@ -222,8 +223,10 @@ class Finder:
         ) -> _search.RunResult:
             if terminal is not None and not quiet:
                 terminal.ensure_newline()
+                if terminal._tw.width_of_current_line:  # After pytest-xdist's progress.
+                    terminal.write_line("")
                 count = f"{len(some)} test{'s' if len(some) > 1 else ''}"
-                terminal.write_line(f"timebomb: {count} at {when:%Y-%m-%d %H:%M} ({why})")
+                terminal.write_line(f"timebomb: {count} at {_report.show_minute(when)} ({why})")
             return runner.run(when, some, move_files=move_files)
 
         return _search.search(run, now, moments, tests, partial(run, move_files=True))
@@ -254,6 +257,8 @@ def _json_path(config: pytest.Config) -> Path | None:
     if config.option.timebomb_json:
         return config.invocation_params.dir / str(config.option.timebomb_json)
     if setting := config.getini("timebomb_json"):
+        if setting in ("True", "False"):  # What pytest makes of true and false in TOML.
+            raise pytest.UsageError("pytest-timebomb: timebomb_json must be a file name")
         folder = config.inipath.parent if config.inipath else config.rootpath
         return folder / str(setting)
     return None

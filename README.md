@@ -48,17 +48,19 @@ def test_old_voucher_is_refused():
     assert not is_valid({"code": "SPRING", "last_day": date(2024, 5, 31)})
 ```
 
-Both tests pass on 24 December 2026. On that day, `pytest --timebomb` ends like this:
+Both tests pass on 24 December 2026. On that day, `pytest --timebomb` prints this near the end:
 
 ```text
 ================================== time bombs ==================================
 test_voucher.py::test_voucher_is_accepted passes now, first fails on 2028-01-01
-    clock at 2028-01-01 09:30: AssertionError: assert False
+    clock at 2028-01-01 09:30: AssertionError: assert False (test_voucher.py:11)
 1 found. Dates tried: 2026-12-25, 2027-01-24, 2027-12-24, 2028-02-29. 16 reruns took 2.1s
+Add -v to see each error in full.
 ```
 
 The test failed with the clock on 29 February 2028, so the plugin searched the days before that for the first one on
-which it fails. The other test uses a date too, but it can't go wrong, so it isn't reported.
+which it fails. The other test uses a date too, but it can't go wrong, so it isn't reported. Each rerun starts at the
+current time of day, so you will see another time than 09:30.
 
 To fix a time bomb, work the date out from today:
 
@@ -68,8 +70,17 @@ from datetime import date, timedelta
 VOUCHER = {"code": "WELCOME10", "last_day": date.today() + timedelta(days=30)}
 ```
 
-Or freeze the clock in the test, with [time-machine](https://github.com/adamchainz/time-machine) or
-[freezegun](https://github.com/spulec/freezegun).
+Or freeze the clock in the test, with [freezegun](https://github.com/spulec/freezegun) or with
+[time-machine](https://github.com/adamchainz/time-machine), which is installed along with this plugin:
+
+```python
+import time_machine
+
+
+@time_machine.travel("2027-12-01")
+def test_voucher_is_accepted():
+    assert is_valid(VOUCHER)
+```
 
 ## What it does for you
 
@@ -87,6 +98,9 @@ including what went wrong on the way.
 
 Expect the check to add about four times your normal test time, one run for each of the four dates. In the five public
 projects it added between 1.3 and 4.6 times. Each time bomb adds some short runs of just the failing tests.
+
+Python and pytest have to start again for each rerun. For a handful of quick tests, that takes longer than the tests
+themselves: the example above has 16 reruns, and took about 2 seconds on a desktop PC.
 
 ## In GitHub Actions
 
@@ -134,6 +148,9 @@ pytest --timebomb-at defaults --timebomb-at year-end
 | `2030-01-31`, `2030-01-31T18:00` | A fixed date, which is skipped once it has gone by |
 | `defaults` | The four default dates |
 
+If every date you chose has gone by, there is nothing to check, and the exit code is 11. Once every test has failed on
+some date, the later dates aren't tried.
+
 `dst:` moves the clock but doesn't change the computer's own time zone. To test in that zone too, set the `TZ`
 environment variable on Linux or macOS.
 
@@ -163,7 +180,7 @@ timebomb_timeout = "600"
 ```
 
 - `timebomb_dates`: the dates to try, written as for `--timebomb-at`.
-- `timebomb_json`: a file to write the results to as JSON. `--timebomb-json PATH` does the same.
+- `timebomb_json`: a file to write the results to as JSON.
 - `timebomb_timeout`: the most seconds that one rerun may take. The default is 300, or ten times as long as your
   normal run if that's longer.
 
@@ -171,8 +188,8 @@ The settings don't start the check. You still need `--timebomb`.
 
 ## JSON results
 
-The file lists the dates that were tried, the time bombs, and any test that couldn't be checked. Each time bomb looks
-like this:
+`--timebomb-json PATH` runs the check and writes the results to a file. With the `timebomb_json` setting, every
+`pytest --timebomb` writes one. Each entry in its `time_bombs` list looks like this:
 
 ```json
 {
@@ -186,15 +203,21 @@ like this:
 }
 ```
 
+The other lists are `accepted`, `unconfirmed` (tests that failed on a later date but not every time), `not_checked`,
+`dates_tried` and `dates_gone_by`. If `finished` is false, `problem` says why.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Your tests pass, and no time bombs were found |
+| 0 | Your tests pass, and no time bombs were found, apart from any you have accepted |
 | 10 | Your tests pass, but there is at least one time bomb |
-| 11 | Your tests pass, but the check for time bombs didn't finish |
+| 11 | Your tests pass, but the check for time bombs didn't finish. Any it had already confirmed are still listed |
 
 If your tests already fail, you get pytest's usual exit code. The tests that passed are still checked.
+
+The code can be 0 when some tests couldn't be checked on every date. The last lines of the output say so, and the
+[limitations](#limitations) say when it happens.
 
 ## Limitations
 

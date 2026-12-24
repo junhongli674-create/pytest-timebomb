@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -289,7 +290,12 @@ def test_says_which_tests_it_could_not_find_later(pytester: pytest.Pytester) -> 
     result, data = run_json(pytester)
     assert result.ret == 0
     assert names(data["not_checked"]) == ["test_day[a]", "test_day[b]"]
-    result.stdout.fnmatch_lines(["*::test_day?a? couldn't be checked: pytest didn't find it on *"])
+    result.stdout.fnmatch_lines(
+        [
+            "*::test_day?a? couldn't be checked: pytest didn't find it on *",
+            "None found, but 2 tests couldn't be checked on every date. *",
+        ]
+    )
 
 
 @XDIST
@@ -520,6 +526,7 @@ def test_clock_changes_in_a_time_zone(pytester: pytest.Pytester) -> None:
         (["--timebomb-at=dst:Nowhere"], "pytest-timebomb: unknown time zone 'Nowhere'"),
         (["-otimebomb_timeout=soon", "--timebomb"], "timebomb_timeout must be a number"),
         (["-otimebomb_timeout=0", "--timebomb"], "timebomb_timeout must be a number"),
+        (["-otimebomb_json=True", "--timebomb"], "timebomb_json must be a file name"),
     ],
 )
 def test_bad_settings_stop_the_run(
@@ -564,7 +571,10 @@ def test_accepted_time_bomb(pytester: pytest.Pytester, extra: tuple[str, ...]) -
     assert data["accepted"][0]["reason"] == "certificate is renewed each year"
     assert data["accepted"][0]["first_fails_on"] == str(EXPIRY)
     result.stdout.fnmatch_lines(
-        [f"*::test_known {FOUND}. Accepted: certificate is renewed each year", "None found. *"]
+        [
+            f"*::test_known {FOUND}. Accepted: certificate is renewed each year",
+            "None found, apart from 1 accepted. *",
+        ]
     )
 
 
@@ -582,7 +592,10 @@ def test_marker_needs_a_reason(pytester: pytest.Pytester, marker: str) -> None:
     result = run(pytester, "--timebomb")
     assert result.ret == EXIT_TIME_BOMBS
     result.stdout.fnmatch_lines(
-        [f"*::test_known {FOUND}", "*timebomb_ok marker is ignored because it has no reason."]
+        [
+            f"*::test_known {FOUND}",
+            '*timebomb_ok marker is ignored*Write @pytest.mark.timebomb_ok(reason="...")',
+        ]
     )
 
 
@@ -655,6 +668,41 @@ def test_accepted(): assert not {AFTER_EXPIRY}
     # The decorator is on line 4, which is where Python says the function starts.
     start = "::error file=project/test_suite.py,line=4,title=Time bomb::"
     assert note.startswith(f"{start}test_suite.py::test_known[100%25, a:b] {FOUND}%0A")
+
+
+def test_says_where_it_failed(pytester: pytest.Pytester) -> None:
+    file = pytester.makepyfile(test_suite=SUITE)
+    lines = file.read_text(encoding="utf-8").splitlines()
+    line = 1 + lines.index("    assert date.today() < EXPIRY")
+    result = run(pytester, "--timebomb-at=5d")
+    result.stdout.fnmatch_lines(
+        [f"    clock at {EXPIRY} *(test_suite.py:{line})", "Add -v to see each error in full."]
+    )
+    result.stdout.no_fnmatch_line("    | *")
+
+    result = run(pytester, "--timebomb-at=5d", "-v")
+    result.stdout.fnmatch_lines(["    | >       assert date.today() < EXPIRY"])
+    result.stdout.no_fnmatch_line("Add -v*")
+
+
+@pytest.mark.parametrize("style", ["long", "short", "line", "native", "no"])
+def test_traceback_styles(pytester: pytest.Pytester, style: str) -> None:
+    pytester.makepyfile(test_suite=SUITE)
+    result = run(pytester, "--timebomb-at=5d", f"--tb={style}")
+    assert result.ret == EXIT_TIME_BOMBS
+    result.stdout.fnmatch_lines([f"    clock at {EXPIRY} *: *"])
+
+
+def test_says_why_later_dates_were_not_tried(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(f"from datetime import date\ndef test_it(): assert not {AFTER_EXPIRY}")
+    result = run(pytester, "--timebomb-at=5d", "--timebomb-at=1y")
+    result.stdout.fnmatch_lines(["1 found. *every test had failed by then*"])
+
+
+def test_progress_starts_on_its_own_line(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_fine(): pass")
+    result = run(pytester, "--timebomb-at=tomorrow", "-n1")
+    assert re.search(r"^timebomb: 1 test at", result.stdout.str(), re.MULTILINE)
 
 
 def test_quiet_run_has_no_progress(pytester: pytest.Pytester) -> None:
@@ -847,3 +895,15 @@ def test_run_from_another_folder(
     result = run(pytester, "--timebomb", "../tests")
     assert result.ret == EXIT_TIME_BOMBS
     result.stdout.fnmatch_lines([f"*tests/test_suite.py::test_expires {FOUND}"])
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Windows can't change its zone this way")
+def test_times_that_happen_twice(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Europe/London")
+    pytester.makepyfile("def test_fine(): pass")
+    output = run(pytester, "--timebomb-at=dst:Europe/London").stdout.str()
+    assert re.search(r"-10-\d\d 01:30 UTC\+0100 \(30 minutes before", output)
+    assert re.search(r"-10-\d\d 01:30 UTC\+0000 \(30 minutes after", output)
+    assert re.search(r"-03-\d\d 00:30 \(30 minutes before", output)

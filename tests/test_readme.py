@@ -36,25 +36,26 @@ def run_on_that_day(folder: Path, *args: str) -> subprocess.CompletedProcess[str
     )
 
 
-def without_seconds(text: str) -> str:
-    return re.sub(r"\d+\.\d+s", "?s", text)
+def without_details(text: str) -> str:
+    """Leave out what differs between computers: times, and the width of headings."""
+    return re.sub(r"={5,}", "=====", re.sub(r"\d+\.\d+s", "?s", text))
 
 
 def test_example_and_settings(tmp_path: Path) -> None:
     tmp_path.joinpath("test_voucher.py").write_text(
-        block("python", "def test_voucher_is_accepted"), encoding="utf-8"
+        block("python", "def is_valid"), encoding="utf-8"
     )
     tmp_path.joinpath("pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     done = run_on_that_day(tmp_path, "--timebomb", "--timebomb-json=out.json")
     assert done.returncode == EXIT_TIME_BOMBS, done.stdout + done.stderr
-    assert without_seconds(block("text", "time bombs")) in without_seconds(done.stdout)
+    assert without_details(block("text", "time bombs")) in without_details(done.stdout)
 
     data = json.loads(tmp_path.joinpath("out.json").read_text(encoding="utf-8"))
     assert data["time_bombs"] == [json.loads(block("json", "first_fails_on"))]
 
 
 def test_suggested_fix(tmp_path: Path) -> None:
-    broken = block("python", "def test_voucher_is_accepted")
+    broken = block("python", "def is_valid")
     fix = block("python", "timedelta(days=30)")
     fixed = fix + broken.split("date(2027, 12, 31)}\n")[1]
     tmp_path.joinpath("test_voucher.py").write_text(fixed, encoding="utf-8")
@@ -65,6 +66,20 @@ def test_suggested_fix(tmp_path: Path) -> None:
     assert "None found" in done.stdout
     assert "2026-12-31" in done.stdout  # year-end, from the settings
     assert tmp_path.joinpath("reports", "timebomb.json").exists()
+
+
+def test_freezing_the_clock(tmp_path: Path) -> None:
+    broken = block("python", "def is_valid")
+    helper = broken.split("def test_voucher_is_accepted")[0]
+    imports, frozen = block("python", "time_machine.travel").split("\n\n\n", 1)
+    tmp_path.joinpath("test_voucher.py").write_text(
+        f"{imports}\n{helper}{frozen}", encoding="utf-8"
+    )
+    tmp_path.joinpath("pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    done = run_on_that_day(tmp_path, "--timebomb")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 passed" in done.stdout
+    assert "None found" in done.stdout
 
 
 def test_every_date_in_the_table_works() -> None:
