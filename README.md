@@ -2,46 +2,128 @@
 
 A pytest plugin that finds tests which pass today but will fail on a future date.
 
-A test with a hard-coded date can break months later, when nobody has changed the code:
+Tests often contain a date that was comfortably far away when somebody wrote it: a voucher, a login token, a
+certificate, a "next year". When that date arrives, the test fails in CI, although nobody has changed the code.
+pytest-timebomb runs your tests with the clock moved forward, so you find out now, and tells you the day each one
+would have broken.
 
-```python
-def test_token_is_valid():
-    token = Token(expires=date(2027, 6, 1))
-    assert not token.has_expired()  # fails from 1 June 2027
-```
+This is a new project. It isn't on PyPI yet, and its options and output may still change before version 1.0.
 
-**This project is in early development.** It isn't on PyPI yet, and its options and output will change.
+## Quick start
 
-## Try it
-
-You need Python 3.11 or newer and pytest 8 or newer.
+You need Python 3.11 or newer and pytest 8 or newer. Install it where your tests run:
 
 ```console
 pip install git+https://github.com/opensourcedragon/pytest-timebomb
+```
+
+Then, in your project:
+
+```console
 pytest --timebomb
 ```
 
-This runs your tests as normal. It then reruns the ones that passed with the clock moved to tomorrow, one month from
-now, one year from now and the next 29 February. The clock moves before your test files are imported, so dates worked
-out at import time are covered too.
+This runs your tests as normal. It then reruns the ones that passed, with the clock moved to tomorrow, one month from
+now, one year from now and the next 29 February. Without `--timebomb`, your tests run just as they did before.
 
-For each test that fails later, it searches for the first day it fails. It then reruns the test twice on that day and
-twice today, and only reports it if the results agree every time:
+## Example
 
-```text
-test_token.py::test_token_is_valid passes now, first fails on 2027-06-01
-    clock at 2027-06-01 09:30: assert not True
+Save this as `test_voucher.py`:
+
+```python
+from datetime import date
+
+VOUCHER = {"code": "WELCOME10", "last_day": date(2027, 12, 31)}
+
+
+def is_valid(voucher):
+    return date.today() <= voucher["last_day"]
+
+
+def test_voucher_is_accepted():
+    assert is_valid(VOUCHER)
+
+
+def test_old_voucher_is_refused():
+    assert not is_valid({"code": "SPRING", "last_day": date(2024, 5, 31)})
 ```
 
-It works with pytest-xdist, so `pytest --timebomb -n auto` runs the reruns in parallel too.
+Both tests pass on 24 December 2026. On that day, `pytest --timebomb` ends like this:
 
-Expect the check to add about four times your normal test time, one run for each of the four dates. In five public
-projects it added between 1.3 and 4.6 times. Each time bomb adds some short runs of just the failing tests. The
-[stress test results](docs/stress-test.md) have the details.
+```text
+================================== time bombs ==================================
+test_voucher.py::test_voucher_is_accepted passes now, first fails on 2028-01-01
+    clock at 2028-01-01 09:30: AssertionError: assert False
+1 found. Dates tried: 2026-12-25, 2027-01-24, 2027-12-24, 2028-02-29. 16 reruns took 2.1s
+```
+
+The test failed with the clock on 29 February 2028, so the plugin searched the days before that for the first one on
+which it fails. The other test uses a date too, but it can't go wrong, so it isn't reported.
+
+To fix a time bomb, work the date out from today:
+
+```python
+from datetime import date, timedelta
+
+VOUCHER = {"code": "WELCOME10", "last_day": date.today() + timedelta(days=30)}
+```
+
+Or freeze the clock in the test, with [time-machine](https://github.com/adamchainz/time-machine) or
+[freezegun](https://github.com/spulec/freezegun).
+
+## What it does for you
+
+- **It moves the clock before your test files are imported**, so dates worked out at import time are covered too.
+- **It checks each result before reporting it.** The test has to fail twice on that date and pass three more times
+  today, so that a flaky test isn't reported as a time bomb.
+- **It works with pytest-xdist.** `pytest --timebomb -n auto` runs the reruns in parallel too.
+
+It was tried on a sample suite with 31 planted time bombs and 30 harmless tests that use dates. It found all 31, each
+with the right date, and reported none of the harmless ones. It was also run on five public projects. It reported
+nothing there, and we found nothing it had missed. The [stress test results](https://github.com/opensourcedragon/pytest-timebomb/blob/main/docs/stress-test.md) have the details,
+including what went wrong on the way.
+
+## How long it takes
+
+Expect the check to add about four times your normal test time, one run for each of the four dates. In the five public
+projects it added between 1.3 and 4.6 times. Each time bomb adds some short runs of just the failing tests.
+
+## In GitHub Actions
+
+Because of the extra time, you may prefer a weekly check to one on every push. Save this as
+`.github/workflows/time-bombs.yml`, and change the install step to suit your project:
+
+```yaml
+name: Time bombs
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays at 06:00 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  time-bombs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: pip install git+https://github.com/opensourcedragon/pytest-timebomb
+      - run: pytest --timebomb
+```
+
+The job fails if there is a time bomb, and each one is also shown as an error next to the test.
 
 ## Choosing dates
 
-Use `--timebomb-at` once for each date. It replaces the default dates.
+Use `--timebomb-at` once for each date. It turns the check on, and replaces the default dates. For example, this tries
+the default dates and the end of the year:
+
+```console
+pytest --timebomb-at defaults --timebomb-at year-end
+```
 
 | Date | Meaning |
 | --- | --- |
@@ -57,7 +139,12 @@ environment variable on Linux or macOS.
 
 ## Accepting a known case
 
+Some tests are meant to fail one day, such as a reminder to renew something. Mark them, and say why:
+
 ```python
+import pytest
+
+
 @pytest.mark.timebomb_ok(reason="We renew this certificate every May")
 def test_certificate(): ...
 ```
@@ -65,6 +152,8 @@ def test_certificate(): ...
 The test is still checked and listed, but doesn't make the run fail. A marker without a reason is ignored.
 
 ## Settings
+
+These go in `pyproject.toml`. All of them are optional.
 
 ```toml
 [tool.pytest.ini_options]
@@ -78,6 +167,25 @@ timebomb_timeout = "600"
 - `timebomb_timeout`: the most seconds that one rerun may take. The default is 300, or ten times as long as your
   normal run if that's longer.
 
+The settings don't start the check. You still need `--timebomb`.
+
+## JSON results
+
+The file lists the dates that were tried, the time bombs, and any test that couldn't be checked. Each time bomb looks
+like this:
+
+```json
+{
+  "test": "test_voucher.py::test_voucher_is_accepted",
+  "file": "test_voucher.py",
+  "line": 10,
+  "first_fails_on": "2028-01-01",
+  "seen_failing_at": "2028-01-01T09:30:00+00:00",
+  "found_by": "next 29 February",
+  "error": "AssertionError: assert False"
+}
+```
+
 ## Exit codes
 
 | Code | Meaning |
@@ -86,8 +194,7 @@ timebomb_timeout = "600"
 | 10 | Your tests pass, but there is at least one time bomb |
 | 11 | Your tests pass, but the check for time bombs didn't finish |
 
-If your tests already fail, you get pytest's usual exit code. In GitHub Actions, each time bomb is also shown as an
-error next to the test.
+If your tests already fail, you get pytest's usual exit code. The tests that passed are still checked.
 
 ## Limitations
 
@@ -101,6 +208,20 @@ error next to the test.
 - If a test crashes Python or hangs on a later date, the check stops there and says which test was running.
 - Tests that pytest can't find on a later date, because their parameters depend on today's date, are listed as not
   checked. If the number of parameters stays the same, they are matched by position.
+- It only checks Python tests that run under pytest.
+
+## Similar tools
+
+- [time-machine](https://github.com/adamchainz/time-machine) and [freezegun](https://github.com/spulec/freezegun) let
+  one test control its own clock. pytest-timebomb uses time-machine to look for the tests that need that.
+- [Jetlag](https://github.com/OmShiv/jetlag) reruns any test command, in any language, in other time zones, locales
+  and awkward dates. Try it if time zones are your problem, or your tests aren't in Python.
+
+## Contributing
+
+Small contributions are welcome, and [CONTRIBUTING.md](https://github.com/opensourcedragon/pytest-timebomb/blob/main/CONTRIBUTING.md) shows how to get started. If the plugin reports
+a test that is fine, or misses one that isn't, please
+[open an issue](https://github.com/opensourcedragon/pytest-timebomb/issues/new/choose).
 
 ## License
 

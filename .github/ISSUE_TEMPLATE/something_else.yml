@@ -1,0 +1,15 @@
+name: Something else
+description: A crash, a confusing message, or an idea
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what would you like?
+      description: For a crash, include the command you ran and the whole output. For an idea, say what it would help you do.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: The "platform" and "plugins" lines that pytest prints at the start.

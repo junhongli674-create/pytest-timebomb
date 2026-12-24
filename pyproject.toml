@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pytest-timebomb"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Find tests that pass today but will fail on a future date"
 readme = "README.md"
 license = "MIT"
@@ -18,7 +18,7 @@ dependencies = [
 ]
 keywords = ["pytest", "testing", "dates", "flaky", "ci"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 3 - Alpha",
   "Framework :: Pytest",
   "Intended Audience :: Developers",
   "Operating System :: OS Independent",

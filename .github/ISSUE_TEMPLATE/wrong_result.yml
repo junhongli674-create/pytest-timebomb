@@ -1,0 +1,26 @@
+name: Wrong result
+description: A test was reported that is fine, a time bomb was missed, or the date was wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: test
+    attributes:
+      label: The smallest test that shows the problem
+      description: Please don't include anything private. A few made-up lines are best.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What pytest printed
+      description: The command you ran and its output, from "test session starts" to the end.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+    validations:
+      required: true
