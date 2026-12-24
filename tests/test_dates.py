@@ -59,6 +59,7 @@ def test_default_dates_are_in_order() -> None:
         ("6m", "6 months ahead", datetime(2027, 6, 24, 9, 30)),
         ("5y", "5 years ahead", datetime(2031, 12, 24, 9, 30)),
         ("leap-day", "next 29 February", datetime(2028, 2, 29, 9, 30)),
+        ("month-end", "last minute of the month", datetime(2026, 12, 31, 23, 59)),
         ("year-end", "last minute of the year", datetime(2026, 12, 31, 23, 59)),
         ("2030-01-31", "2030-01-31", datetime(2030, 1, 31, 9, 30)),
         ("2030-01-31T18:00", "2030-01-31T18:00", datetime(2030, 1, 31, 18)),
@@ -67,6 +68,26 @@ def test_default_dates_are_in_order() -> None:
 )
 def test_ways_to_write_a_date(spec: str, label: str, when: datetime) -> None:
     assert resolve(spec) == [(label, when)]
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        # 31-day month
+        (datetime(2026, 1, 15, 9, 30), datetime(2026, 1, 31, 23, 59)),
+        # February in a leap year and a non-leap year
+        (datetime(2028, 2, 10, 9, 30), datetime(2028, 2, 29, 23, 59)),
+        (datetime(2027, 2, 10, 9, 30), datetime(2027, 2, 28, 23, 59)),
+        # December
+        (datetime(2026, 12, 24, 9, 30), datetime(2026, 12, 31, 23, 59)),
+        # Starting in the last minute of a month moves to the next month
+        (datetime(2026, 1, 31, 23, 59, 0), datetime(2026, 2, 28, 23, 59)),
+        (datetime(2028, 1, 31, 23, 59, 30), datetime(2028, 2, 29, 23, 59)),
+        (datetime(2026, 12, 31, 23, 59, 30), datetime(2027, 1, 31, 23, 59)),
+    ],
+)
+def test_month_end(now: datetime, expected: datetime) -> None:
+    assert resolve("month-end", now=now) == [("last minute of the month", expected)]
 
 
 def test_year_end_during_the_last_minute_means_next_year() -> None:
