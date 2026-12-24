@@ -91,6 +91,10 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     return True if _recorder.is_not_needed(config, collection_path) else None
 
 
+def pytest_itemcollected(item: pytest.Item) -> None:
+    _recorder.note_position(item)
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     _recorder.select_items(config, items)
@@ -108,6 +112,7 @@ def pytest_runtest_makereport(
     report = yield
     # pytest-xdist sends extra attributes back to the main process.
     report.timebomb_id = _recorder.original_id(item)  # type: ignore[attr-defined]
+    report.timebomb_position = _recorder.position(item)  # type: ignore[attr-defined]
     if marker := item.get_closest_marker("timebomb_ok"):
         reason = marker.kwargs.get("reason", marker.args[0] if marker.args else "")
         report.timebomb_ok = str(reason or "").strip()  # type: ignore[attr-defined]
@@ -129,6 +134,7 @@ class Finder:
         self.json_path = _json_path(config)
 
         self.collected: list[str] = []
+        self.positions: dict[str, int] = {}
         self.tests: dict[str, _report.TestInfo] = {}
         self.not_passed: set[str] = set()
         self.report: _report.Report | None = None
@@ -142,6 +148,7 @@ class Finder:
         self.collected = list(ids)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        self.positions[report.nodeid] = getattr(report, "timebomb_position", 0)
         if not report.passed:
             self.not_passed.add(report.nodeid)
         elif report.when == "call":
@@ -196,7 +203,7 @@ class Finder:
             timeout=self.timeout or max(300, 10 * normal_run_seconds),
             extra_args=["--no-cov"] if config.pluginmanager.hasplugin("_cov") else [],
             workers=getattr(config.option, "numprocesses", None) or 0,
-            collected=self.collected,
+            collected=sorted(self.collected, key=lambda test: self.positions.get(test, 0)),
         )
 
     def _find(

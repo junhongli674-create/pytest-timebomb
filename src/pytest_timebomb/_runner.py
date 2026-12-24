@@ -31,7 +31,7 @@ class Runner:
     workers: int = 0
     """How many pytest-xdist workers the normal run used."""
     collected: Sequence[str] = ()
-    """The IDs of all the tests in the normal run, in order."""
+    """The IDs of all the tests in the normal run, in the order that pytest found them."""
     count: int = field(default=0, init=False)
     """How many reruns there have been."""
 

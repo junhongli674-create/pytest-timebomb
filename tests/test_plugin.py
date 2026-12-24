@@ -246,6 +246,34 @@ def test_parameters_worked_out_from_today(
     }
 
 
+@XDIST
+def test_changed_ids_in_a_shuffled_run(pytester: pytest.Pytester, extra: tuple[str, ...]) -> None:
+    pytester.makeconftest(
+        """
+        import random
+
+        # The date gives every pytest-xdist worker the same order.
+        def pytest_collection_modifyitems(items):
+            random.Random(items[0].nodeid).shuffle(items)
+        """
+    )
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date, timedelta
+
+        DAYS = [date.today() + timedelta(days=number) for number in range(8)]
+
+        @pytest.mark.parametrize("day", DAYS, ids=str)
+        def test_days(day):
+            assert day != DAYS[6] or not {AFTER_EXPIRY}
+        """
+    )
+    _, data = run_json(pytester, *extra)
+    assert names(data["time_bombs"]) == [f"test_days[{date.today() + timedelta(days=6)}]"]
+    assert not data["unconfirmed"]
+
+
 def test_says_which_tests_it_could_not_find_later(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         f"""

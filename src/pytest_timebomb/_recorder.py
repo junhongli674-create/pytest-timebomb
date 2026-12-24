@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
@@ -19,7 +20,7 @@ class Selection(TypedDict):
     tests: list[str]
     """The IDs of the tests to run, as they were in the normal run."""
     families: dict[str, list[str]]
-    """For each parametrized function among them, the IDs of all its cases, in order."""
+    """For each parametrized function among them, the IDs of all its cases, as first found."""
 
 
 SELECTION = pytest.StashKey[Selection]()
@@ -27,6 +28,20 @@ SELECTION = pytest.StashKey[Selection]()
 
 ORIGINAL_ID = pytest.StashKey[str]()
 """Only set on a test whose ID isn't the same as in the normal run."""
+
+
+POSITION = pytest.StashKey[int]()
+"""When pytest found the test. Plugins such as pytest-randomly change the order afterwards."""
+
+_positions = itertools.count()
+
+
+def note_position(item: pytest.Item) -> None:
+    item.stash[POSITION] = next(_positions)
+
+
+def position(item: pytest.Item) -> int:
+    return item.stash.get(POSITION, 0)
 
 
 def family(nodeid: str) -> str | None:
@@ -103,7 +118,7 @@ def _match_changed_ids(items: list[pytest.Item], families: dict[str, list[str]])
         if name := family(item.nodeid):
             cases[name].append(item)
     for name, old_ids in families.items():
-        same_function = cases[name]
+        same_function = sorted(cases[name], key=position)
         if len(same_function) == len(old_ids) and {i.nodeid for i in same_function} != set(old_ids):
             for item, old_id in zip(same_function, old_ids, strict=True):
                 item.stash[ORIGINAL_ID] = old_id
