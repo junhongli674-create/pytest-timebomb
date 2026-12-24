@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import time_machine
 
-from pytest_timebomb import _clock
+from pytest_timebomb import _clock, _report, _runner
 from pytest_timebomb.plugin import EXIT_CHECK_FAILED, EXIT_TIME_BOMBS
 
 # Far enough away to pass now and tomorrow. It's soon because each date in between that has
@@ -216,6 +216,27 @@ def test_shared_conftest_error_is_reported_once(pytester: pytest.Pytester) -> No
     assert str(result.stdout).count("licence expired") == 2
     assert str(result.stdout).count("other expiry") == 1
     assert len(data["time_bombs"]) == 7
+
+
+def test_only_errors_with_a_known_place_are_grouped(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.mark.parametrize("number", range(4))
+        def test_shared(number):
+            assert not {AFTER_EXPIRY}
+        """
+    )
+    result, _ = run_json(pytester)
+    result.stdout.fnmatch_lines(["*test_shared?2? passes now*", "    and 1 more", "    clock at *"])
+    result.stdout.no_fnmatch_line("*test_shared?3? passes now*")
+
+    # This style doesn't say where each one failed in a way that we read.
+    result, _ = run_json(pytester, "--tb=native")
+    result.stdout.fnmatch_lines(["*test_shared?3? passes now*"])
+    result.stdout.no_fnmatch_line("*and * more")
 
 
 def test_project_that_cannot_run_twice(pytester: pytest.Pytester) -> None:
@@ -795,6 +816,10 @@ def test_accepted(): assert not {AFTER_EXPIRY}
     assert note.startswith(f"{start}test_suite.py::test_known[100%25, a:b] {FOUND}%0A")
 
 
+def test_unusual_file_names_in_github_annotations() -> None:
+    assert _report._escape_property("C:/a,b/100%.py") == "C%3A/a%2Cb/100%25.py"
+
+
 def test_says_where_it_failed(pytester: pytest.Pytester) -> None:
     file = pytester.makepyfile(test_suite=SUITE)
     lines = file.read_text(encoding="utf-8").splitlines()
@@ -998,6 +1023,13 @@ def test_reruns_leave_the_first_results_alone(pytester: pytest.Pytester) -> None
     assert "breaking" in pytester.path.joinpath("run.log").read_text(encoding="utf-8")
     assert pytester.path.joinpath("uploads.txt").read_text() == "x"
     run(pytester, "--last-failed").assert_outcomes(failed=1)
+
+
+def test_coverage_does_not_measure_the_reruns() -> None:
+    normal = {"COVERAGE_PROCESS_START": ".coveragerc", "COV_CORE_SOURCE": "src", "PATH": "/bin"}
+    environment = _runner._environment(normal, datetime.now(), move_files=False)
+    assert "PATH" in environment
+    assert not [name for name in environment if name.startswith("COV")]
 
 
 @pytest.mark.parametrize("option", ["--last-failed", "--stepwise", "--exitfirst", "--pdb"])
