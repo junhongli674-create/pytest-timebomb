@@ -262,6 +262,23 @@ def test_says_which_tests_it_could_not_find_later(pytester: pytest.Pytester) -> 
     result.stdout.fnmatch_lines(["*::test_day?a? couldn't be checked: pytest didn't find it on *"])
 
 
+@XDIST
+@pytest.mark.parametrize("by", ["setting", "option"])
+def test_project_that_turns_warnings_into_errors(
+    pytester: pytest.Pytester, extra: tuple[str, ...], by: str
+) -> None:
+    pytester.makepyfile(SUITE)
+    # pytest-asyncio has a warning of its own, which has nothing to do with us.
+    extra = ("-p", "no:asyncio", *extra)
+    if by == "setting":
+        pytester.makeini("[pytest]\nfilterwarnings = error\n")
+    else:
+        extra = ("-Werror", *extra)
+    result, data = run_json(pytester, *extra)
+    assert result.ret == EXIT_TIME_BOMBS
+    assert len(data["time_bombs"]) == 2
+
+
 def test_xdist_groups(pytester: pytest.Pytester) -> None:
     """Some versions of pytest-xdist add the group to the test ID."""
     pytester.makepyfile(

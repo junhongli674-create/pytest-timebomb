@@ -10,13 +10,14 @@ permissions:
 
 jobs:
   try:
-    name: ${{ matrix.repo }}
+    name: ${{ matrix.project.repo }}, ${{ matrix.dates }} dates
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
+        dates: [default, more]
+        project:
           - repo: arrow-py/arrow
             ref: 2224255c4acc594d734cef0bbc83360452a67983
             install: -e . -r requirements/requirements-tests.txt
@@ -44,8 +45,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ matrix.repo }}
-          ref: ${{ matrix.ref }}
+          repository: ${{ matrix.project.repo }}
+          ref: ${{ matrix.project.ref }}
           path: project
           fetch-depth: 0 # Some projects work out their version from their tags.
           persist-credentials: false
@@ -57,32 +58,31 @@ jobs:
           uv venv ../venv
           uv pip install --python ../venv $INSTALL ../dist/*.whl
         env:
-          INSTALL: ${{ matrix.install }}
-      # Exit codes 0, 10 and 11 come from the plugin. Anything else means that the project's
-      # own tests failed, or that the plugin broke something.
+          INSTALL: ${{ matrix.project.install }}
       - name: Without the plugin's check
         run: |
           mkdir ../results
-          time ../venv/bin/python -m pytest -q -p no:cacheprovider > ../results/normal.txt 2>&1 || echo "exit code $?"
+          code=0
+          time ../venv/bin/python -m pytest > ../results/normal.txt 2>&1 || code=$?
+          echo "NORMAL_CODE=$code" >> "$GITHUB_ENV"
           tail -n 3 ../results/normal.txt
-      - name: Default dates
+      - name: With the plugin's check
         run: |
+          dates=(defaults)
+          if [ "$DATES" = more ]; then
+            dates+=(year-end dst:Europe/London dst:America/New_York 5y 12y 30y)
+          fi
           code=0
-          time ../venv/bin/python -m pytest --timebomb-json=../results/default.json > ../results/default.txt 2>&1 || code=$?
+          time ../venv/bin/python -m pytest "${dates[@]/#/--timebomb-at=}" \
+            --timebomb-json=../results/timebomb.json > ../results/timebomb.txt 2>&1 || code=$?
           echo "exit code $code"
-          sed -n '/= time bombs =/,$p' ../results/default.txt
-          [[ $code =~ ^(0|10|11)$ ]]
-      - name: Many more dates
-        if: success() || failure()
-        run: |
-          code=0
-          ../venv/bin/python -m pytest --timebomb-json=../results/more.json \
-            --timebomb-at=defaults --timebomb-at=year-end --timebomb-at=dst:Europe/London \
-            --timebomb-at=dst:America/New_York --timebomb-at=5y --timebomb-at=12y \
-            --timebomb-at=30y > ../results/more.txt 2>&1 || code=$?
-          echo "exit code $code"
-          sed -n '/= time bombs =/,$p' ../results/more.txt
-          [[ $code =~ ^(0|10|11)$ ]]
+          sed -n '/= time bombs =/,$p' ../results/timebomb.txt
+          # 10 means that time bombs were found. If the project's own tests already fail here,
+          # pytest's exit code stays the same.
+          [ "$code" = "$NORMAL_CODE" ] || [ "$code" = 10 ]
+          grep -q '"finished": true' ../results/timebomb.json
+        env:
+          DATES: ${{ matrix.dates }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
