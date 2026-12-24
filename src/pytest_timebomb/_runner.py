@@ -5,25 +5,17 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from pytest_timebomb import _child, _clock
-
-
-class RunError(Exception):
-    """A run with the clock moved didn't finish, so its results can't be used."""
-
-
-@dataclass
-class RunResult:
-    """What happened to each test in one run."""
-
-    passed: set[str] = field(default_factory=set)
-    failed: dict[str, str] = field(default_factory=dict)
-    """Test ID to error text."""
+from pytest_timebomb._recorder import make_selection
+from pytest_timebomb._search import RunError, RunResult
 
 
 @dataclass
@@ -33,53 +25,125 @@ class Runner:
     args: Sequence[str]
     cwd: Path
     sys_path: Sequence[str]
+    timeout: float
+    """The most seconds that one rerun may take."""
+    extra_args: Sequence[str] = ()
+    collected: Sequence[str] = ()
+    """The IDs of all the tests in the normal run, in order."""
+    count: int = field(default=0, init=False)
+    """How many reruns there have been."""
 
-    def run(self, when: datetime, select: Sequence[str]) -> RunResult:
-        """Run the ``select`` tests with the clock starting at ``when`` (naive local time)."""
-        with tempfile.TemporaryDirectory(prefix="pytest-timebomb-") as folder:
-            results = Path(folder, "results.jsonl")
+    def run(self, when: datetime, tests: Sequence[str]) -> RunResult:
+        """Run the ``tests`` with the clock starting at ``when`` (naive local time)."""
+        self.count += 1
+        # A test that hangs can leave programs behind that still use the folder.
+        with tempfile.TemporaryDirectory(prefix="timebomb-", ignore_cleanup_errors=True) as name:
+            folder = Path(name)
+            results, output = folder / "results.jsonl", folder / "output.txt"
             job = {
-                # Keep pytest's cache out of the way, so --last-failed still works later.
-                "args": [*self.args, "-o", f"cache_dir={Path(folder, 'cache')}"],
+                "args": self._args(folder),
                 "sys_path": list(self.sys_path),
-                "select": list(select),
+                "selection": make_selection(tests, self.collected),
                 "results": str(results),
             }
-            job_path = Path(folder, "job.json")
+            job_path = folder / "job.json"
             job_path.write_text(json.dumps(job), encoding="utf-8")
-            process = subprocess.run(
-                [sys.executable, _child.__file__, str(job_path)],
-                cwd=self.cwd,
-                env={**os.environ, _clock.ENV_VAR: repr(when.timestamp())},
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                encoding="utf-8",
-                errors="replace",
-            )
+            timed_out = False
+            with output.open("wb") as output_file:
+                try:
+                    exit_code = subprocess.run(
+                        [sys.executable, _child.__file__, str(job_path)],
+                        cwd=self.cwd,
+                        env=_environment(when),
+                        stdin=subprocess.DEVNULL,
+                        stdout=output_file,
+                        stderr=subprocess.STDOUT,
+                        timeout=self.timeout,
+                    ).returncode
+                except subprocess.TimeoutExpired:
+                    timed_out, exit_code = True, -1
+            text = output.read_text(encoding="utf-8", errors="replace")
             lines = results.read_text(encoding="utf-8").splitlines() if results.exists() else []
-        return read_results([json.loads(line) for line in lines], select, process.stdout)
+        entries = []
+        for line in lines:
+            try:
+                entries.append(json.loads(line))
+            except ValueError:  # The last line may be cut short if the run was stopped.
+                break
+        if timed_out:
+            raise RunError(
+                f"the rerun at {when:%Y-%m-%d %H:%M} was stopped because it took longer than "
+                f"{self.timeout:g} seconds{_last_started(entries)}. If it only needs more time, "
+                "raise the timebomb_timeout setting."
+            )
+        return read_results(entries, tests, exit_code, text, when)
+
+    def _args(self, folder: Path) -> list[str]:
+        """Return the user's arguments, plus ours to leave their files alone."""
+        ours = [
+            *self.extra_args,
+            # Keep out of pytest's cache, so that --last-failed still works afterwards, and
+            # out of its temporary folders, because it only keeps the last three.
+            *("-o", f"cache_dir={folder / 'cache'}"),
+            f"--basetemp={folder / 'tmp'}",
+        ]
+        args = list(self.args)
+        # Anything after "--" is a file name.
+        end = args.index("--") if "--" in args else len(args)
+        return [*args[:end], *ours, *args[end:]]
+
+
+def _environment(when: datetime) -> dict[str, str]:
+    # Stop coverage.py from measuring the reruns, which would mix them into the user's results.
+    skip = ("COVERAGE_PROCESS_", "COV_CORE_")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith(skip)}
+    return {**environment, _clock.ENV_VAR: repr(when.timestamp())}
+
+
+def _last_started(entries: Sequence[Mapping[str, Any]]) -> str:
+    started = [entry["id"] for entry in entries if entry["kind"] == "start"]
+    return f" (the last test to start was {started[-1]})" if started else ""
 
 
 def read_results(
-    entries: Sequence[dict[str, str]], select: Sequence[str], output: str
+    entries: Sequence[Mapping[str, Any]],
+    tests: Sequence[str],
+    exit_code: int,
+    output: str,
+    when: datetime,
 ) -> RunResult:
     """Turn the recorder's entries into one result per test."""
-    if not entries or entries[-1]["kind"] != "end":
-        tail = "\n".join(output.splitlines()[-20:])
-        raise RunError(f"pytest stopped before the end of the run. Its last output was:\n{tail}")
+    tail = "\n".join(output.splitlines()[-20:])
+    finished = bool(entries) and entries[-1]["kind"] == "end"
+    if not finished and exit_code == pytest.ExitCode.USAGE_ERROR:
+        # The same command worked before, so this is most likely a conftest.py that can't be
+        # imported on this date. No test can run, so they all fail.
+        return RunResult(failed=dict.fromkeys(tests, tail))
+    broken = (pytest.ExitCode.INTERRUPTED, pytest.ExitCode.INTERNAL_ERROR)
+    if not finished or entries[-1]["exitstatus"] in broken:
+        raise RunError(
+            f"pytest stopped before the end of the rerun at {when:%Y-%m-%d %H:%M}"
+            f"{_last_started(entries)}. Its last output was:\n{tail}"
+        )
 
     result = RunResult()
     for entry in entries:
         if entry["kind"] == "collect":
             # The file can't even be imported on this date, so all its tests fail.
-            for nodeid in select:
-                if nodeid == entry["id"] or nodeid.startswith(entry["id"] + "::"):
-                    result.failed[nodeid] = entry["error"]
+            # A folder's ID ends in its name, and the top folder's ID is empty or a dot.
+            folder_or_file = entry["id"]
+            for test in tests:
+                if folder_or_file in ("", ".", test) or test.startswith(
+                    (f"{folder_or_file}::", f"{folder_or_file}/")
+                ):
+                    result.failed[test] = entry["error"]
         elif entry["kind"] == "test":
             if entry["outcome"] == "failed":
                 result.failed.setdefault(entry["id"], entry["error"])
-            elif entry["phase"] == "call" and entry["outcome"] == "passed":
+            elif entry["outcome"] != "passed":
+                result.skipped.add(entry["id"])
+            elif entry["phase"] == "call":
                 result.passed.add(entry["id"])
-    result.passed -= result.failed.keys()
+    result.skipped -= result.failed.keys()
+    result.passed -= result.failed.keys() | result.skipped
     return result

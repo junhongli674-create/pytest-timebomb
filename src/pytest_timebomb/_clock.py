@@ -5,20 +5,34 @@ then moves its own clock while pytest is loading plugins, before it imports any 
 """
 
 import os
+import time
+from datetime import date
+from typing import Any
 
 import time_machine
 
 ENV_VAR = "PYTEST_TIMEBOMB_CLOCK"
 
-_traveller: time_machine.travel | None = None
+_target = 0.0
+_clock: Any = None  # time-machine has renamed this class, so it isn't named here.
 
 
 def start_from_env() -> None:
     """Move the clock if the environment asks for it. Safe to call more than once."""
-    global _traveller
+    global _clock, _target
     target = os.environ.get(ENV_VAR)
-    if not target or _traveller is not None:
+    if not target or _clock is not None:
         return
+    _target = float(target)
     # A plain timestamp leaves the time zone alone, and the clock keeps ticking.
-    _traveller = time_machine.travel(float(target), tick=True)
-    _traveller.start()
+    _clock = time_machine.travel(_target, tick=True).start()
+
+
+def stay_on_date() -> None:
+    """Go back to the chosen moment if the clock has since ticked into another day.
+
+    Without this, a long run that starts in the last minute of the year would run most
+    of its tests on 1 January.
+    """
+    if _clock is not None and date.fromtimestamp(time.time()) != date.fromtimestamp(_target):
+        _clock.move_to(_target, tick=True)

@@ -23,7 +23,7 @@ def main(job_path: str) -> int:
 
     from pytest_timebomb import _recorder
 
-    recorder = _recorder.Recorder(Path(job["results"]), job["select"])
+    recorder = _recorder.Recorder(Path(job["results"]), job["selection"])
     return int(pytest.main(job["args"], plugins=[recorder]))
 
 

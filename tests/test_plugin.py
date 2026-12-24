@@ -1,10 +1,13 @@
 """End-to-end tests: each one runs pytest on a small project, as a user would."""
 
+import json
+import re
 from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from pytest_timebomb._dates import default_moments
 from pytest_timebomb.plugin import EXIT_CHECK_FAILED, EXIT_TIME_BOMBS
 
 # Far enough away to pass now, tomorrow and in a month, and to fail in a year.
@@ -26,9 +29,29 @@ def test_harmless():
     assert datetime.now().year >= 2026
 """
 
+FOUND = f"passes now, first fails on {EXPIRY}"
+AFTER_EXPIRY = f"date.today() >= date({EXPIRY.year}, {EXPIRY.month}, {EXPIRY.day})"
+XDIST = pytest.mark.parametrize("extra", [(), ("-n2",)], ids=["plain", "xdist"])
+
+
+@pytest.fixture(autouse=True)
+def not_on_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make these tests behave the same in our own CI as anywhere else."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
 
 def run(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
     return pytester.runpytest_subprocess(*args)
+
+
+def run_json(pytester: pytest.Pytester, *args: str) -> tuple[pytest.RunResult, dict[str, Any]]:
+    # Ours go first, because one test ends its arguments with "--" and a file name.
+    result = run(pytester, "--timebomb", "--timebomb-json=out.json", *args)
+    return result, json.loads(Path(pytester.path, "out.json").read_text(encoding="utf-8"))
+
+
+def names(entries: list[dict[str, Any]]) -> list[str]:
+    return sorted(entry["test"].split("::")[-1] for entry in entries)
 
 
 def test_does_nothing_unless_asked(pytester: pytest.Pytester) -> None:
@@ -38,19 +61,21 @@ def test_does_nothing_unless_asked(pytester: pytest.Pytester) -> None:
     result.stdout.no_fnmatch_line("*time bombs*")
 
 
-@pytest.mark.parametrize("extra", [(), ("-n2",)], ids=["plain", "xdist"])
+# --- What counts as a time bomb ---
+
+
+@XDIST
 def test_finds_time_bombs(pytester: pytest.Pytester, extra: tuple[str, ...]) -> None:
     pytester.makepyfile(test_suite=SUITE)
     result = run(pytester, "--timebomb", *extra)
     assert result.ret == EXIT_TIME_BOMBS
-    # Usually "one year", but a 29 February can come first.
-    first = next(m for m in default_moments(datetime.now()) if m.when.date() >= EXPIRY)
-    found = f"passes now, fails on {first.when.date()} ({first.label})"
     result.assert_outcomes(passed=3)
     result.stdout.fnmatch_lines_random(
         [
-            f"test_suite.py::test_expires {found}",
-            f"test_suite.py::test_expires_using_import_time {found}",
+            f"test_suite.py::test_expires {FOUND}",
+            f"test_suite.py::test_expires_using_import_time {FOUND}",
+            f"    clock at {EXPIRY} ??:??: *assert *",
+            "2 found. Dates tried: *",
         ]
     )
     result.stdout.no_fnmatch_line("*test_harmless passes now*")
@@ -69,24 +94,7 @@ def test_clock_moves_before_conftest_is_imported(pytester: pytest.Pytester) -> N
     )
     result = run(pytester, "--timebomb")
     assert result.ret == EXIT_TIME_BOMBS
-    result.stdout.fnmatch_lines(["*::test_conftest_date passes now, fails on *"])
-
-
-def test_file_that_cannot_be_imported_later(pytester: pytest.Pytester) -> None:
-    pytester.makepyfile(
-        f"""
-        from datetime import date
-
-        if date.today() >= date({EXPIRY.year}, {EXPIRY.month}, {EXPIRY.day}):
-            raise RuntimeError("licence expired")
-
-        def test_anything():
-            pass
-        """
-    )
-    result = run(pytester, "--timebomb")
-    assert result.ret == EXIT_TIME_BOMBS
-    result.stdout.fnmatch_lines(["*::test_anything passes now, fails on *", "*licence expired*"])
+    result.stdout.fnmatch_lines([f"*::test_conftest_date {FOUND}"])
 
 
 def test_harmless_suite(pytester: pytest.Pytester) -> None:
@@ -103,26 +111,550 @@ def test_test_that_already_fails_is_not_a_time_bomb(pytester: pytest.Pytester) -
     result.stdout.no_fnmatch_line("*passes now*")
 
 
-def test_says_so_when_a_rerun_crashes(pytester: pytest.Pytester) -> None:
+def test_flaky_test_is_not_a_time_bomb(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        """
+        from pathlib import Path
+
+        def test_fails_every_second_time():
+            count = Path(__file__).with_name("count.txt")
+            runs = len(count.read_text()) if count.exists() else 0
+            count.write_text("x" * (runs + 1))
+            assert runs % 2 == 0
+        """
+    )
+    result, data = run_json(pytester)
+    assert result.ret == 0
+    assert data["time_bombs"] == []
+    assert names(data["unconfirmed"]) == ["test_fails_every_second_time"]
+    result.stdout.fnmatch_lines(["*failed on a later date, but isn't reported: *"])
+
+
+@XDIST
+def test_file_that_breaks_later_does_not_hide_others(
+    pytester: pytest.Pytester, extra: tuple[str, ...]
+) -> None:
+    pytester.makepyfile(
+        test_a_breaks=f"""
+        from datetime import date
+        if {AFTER_EXPIRY}: raise RuntimeError("licence expired")
+        def test_anything(): pass
+        """,
+        test_b_suite=SUITE,
+    )
+    result, data = run_json(pytester, *extra)
+    assert result.ret == EXIT_TIME_BOMBS
+    assert names(data["time_bombs"]) == [
+        "test_anything",
+        "test_expires",
+        "test_expires_using_import_time",
+    ]
+    assert {bomb["first_fails_on"] for bomb in data["time_bombs"]} == {str(EXPIRY)}
+    result.stdout.fnmatch_lines([f"*::test_anything {FOUND}", "*licence expired*"])
+
+
+@pytest.mark.parametrize("folder", [".", "sub"])
+def test_conftest_that_breaks_later(pytester: pytest.Pytester, folder: str) -> None:
+    path = pytester.path / folder
+    path.mkdir(exist_ok=True)
+    path.joinpath("conftest.py").write_text(
+        f"from datetime import date\nif {AFTER_EXPIRY}: raise RuntimeError('licence expired')\n"
+    )
+    path.joinpath("test_inside.py").write_text("def test_inside(): pass\n")
+    pytester.makepyfile(test_top="def test_top(): pass")
+    result, data = run_json(pytester)
+    assert result.ret == EXIT_TIME_BOMBS
+    affected = ["test_inside", "test_top"] if folder == "." else ["test_inside"]
+    assert names(data["time_bombs"]) == affected
+    assert "licence expired" in data["time_bombs"][0]["error"]
+    assert data["not_checked"] == []
+
+
+def test_fixture_that_fails_later(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.fixture
+        def before():
+            assert not {AFTER_EXPIRY}
+
+        @pytest.fixture
+        def after():
+            yield
+            assert not {AFTER_EXPIRY}
+
+        def test_setup(before): pass
+        def test_teardown(after): pass
+        """
+    )
+    result, data = run_json(pytester)
+    assert result.ret == EXIT_TIME_BOMBS
+    assert names(data["time_bombs"]) == ["test_setup", "test_teardown"]
+
+
+def test_skipped_and_expected_failures_are_left_alone(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.mark.skipif({AFTER_EXPIRY}, reason="too late")
+        def test_skipped_later(): pass
+
+        @pytest.mark.skip
+        def test_skipped_now(): assert not {AFTER_EXPIRY}
+
+        @pytest.mark.xfail
+        def test_expected_to_fail(): assert False
+        """
+    )
+    result, data = run_json(pytester)
+    assert result.ret == 0
+    assert (data["tests_checked"], data["time_bombs"], data["not_checked"]) == (1, [], [])
+
+
+@XDIST
+def test_parameters_worked_out_from_today(
+    pytester: pytest.Pytester, extra: tuple[str, ...]
+) -> None:
+    """The IDs of these tests change with the date."""
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date, timedelta
+
+        DAYS = [str(date.today() + timedelta(days=n)) for n in range(3)]
+
+        @pytest.mark.parametrize("day", DAYS)
+        def test_day(day):
+            assert date.fromisoformat(day) <= date({EXPIRY.year}, {EXPIRY.month}, {EXPIRY.day})
+        """
+    )
+    result, data = run_json(pytester, *extra)
+    assert result.ret == EXIT_TIME_BOMBS
+    assert data["not_checked"] == []
+    assert {bomb["test"].split("::")[1]: bomb["first_fails_on"] for bomb in data["time_bombs"]} == {
+        f"test_day[{date.today() + timedelta(days=n)}]": str(EXPIRY + timedelta(days=1 - n))
+        for n in range(3)
+    }
+
+
+def test_says_which_tests_it_could_not_find_later(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.mark.parametrize("day", [] if {AFTER_EXPIRY} else ["a", "b"])
+        def test_day(day): pass
+        """
+    )
+    result, data = run_json(pytester)
+    assert result.ret == 0
+    assert names(data["not_checked"]) == ["test_day[a]", "test_day[b]"]
+    result.stdout.fnmatch_lines(["*::test_day?a? couldn't be checked: pytest didn't find it on *"])
+
+
+def test_xdist_groups(pytester: pytest.Pytester) -> None:
+    """Some versions of pytest-xdist add the group to the test ID."""
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.mark.xdist_group("one")
+        @pytest.mark.parametrize("n", [1, 2])
+        def test_grouped(n): assert not {AFTER_EXPIRY}
+        """
+    )
+    result, data = run_json(pytester, "-n2", "--dist=loadgroup")
+    assert result.ret == EXIT_TIME_BOMBS
+    assert len(data["time_bombs"]) == 2
+
+
+def test_async_and_unittest(pytester: pytest.Pytester) -> None:
+    pytest.importorskip("pytest_asyncio")
+    pytester.makepyfile(
+        f"""
+        import asyncio, pytest, unittest
+        from datetime import date
+
+        @pytest.mark.asyncio
+        async def test_async():
+            await asyncio.sleep(0.01)
+            assert not {AFTER_EXPIRY}
+
+        class TestOld(unittest.TestCase):
+            def test_method(self):
+                self.assertFalse({AFTER_EXPIRY})
+        """
+    )
+    _, data = run_json(pytester)
+    assert names(data["time_bombs"]) == ["test_async", "test_method"]
+
+
+# --- Choosing dates ---
+
+
+def test_option_replaces_the_default_dates(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(SUITE)
+    result = run(pytester, "--timebomb-at=2d", "--timebomb-at=1w")
+    assert result.ret == 0
+    days = ", ".join(str(date.today() + timedelta(days=n)) for n in (2, 7))
+    result.stdout.fnmatch_lines([f"None found. Dates tried: {days}. 2 reruns took *"])
+
+
+@pytest.mark.parametrize("table", ["[pytest]", "[tool.pytest.ini_options]", "[tool.pytest]"])
+def test_settings(pytester: pytest.Pytester, table: str) -> None:
+    if table == "[tool.pytest]" and pytest.version_tuple < (9,):
+        pytest.skip("this table is new in pytest 9")
+    pytester.makepyfile(SUITE)
+    if table == "[pytest]":
+        settings = "timebomb_dates =\n    2d\n    1w\ntimebomb_json = reports/bombs.json\n"
+        pytester.path.joinpath("pytest.ini").write_text(f"{table}\n{settings}")
+    else:
+        settings = 'timebomb_dates = ["2d", "1w"]\ntimebomb_json = "reports/bombs.json"\n'
+        pytester.path.joinpath("pyproject.toml").write_text(f"{table}\n{settings}")
+    assert run(pytester, "--timebomb", "--strict-config").ret == 0
+    data = json.loads(pytester.path.joinpath("reports/bombs.json").read_text(encoding="utf-8"))
+    assert [entry["name"] for entry in data["dates_tried"]] == ["2 days ahead", "1 week ahead"]
+
+
+@XDIST
+def test_last_minute_of_the_year_does_not_run_out(
+    pytester: pytest.Pytester, extra: tuple[str, ...]
+) -> None:
+    pytester.makepyfile(
+        """
+        from datetime import datetime, timedelta
+        from pytest_timebomb import _clock
+
+        def test_slow():
+            # Pretend that this takes two minutes, which goes past midnight.
+            if _clock._clock is not None:
+                _clock._clock.shift(timedelta(minutes=2))
+
+        def test_same_year_in_two_minutes():
+            now = datetime.now()
+            assert (now + timedelta(minutes=2)).year == now.year
+        """
+    )
+    # One worker, so that the slow test comes before the one that matters.
+    result, data = run_json(pytester, "--timebomb-at=year-end", *(["-n1"] if extra else []))
+    assert result.ret == EXIT_TIME_BOMBS
+    assert names(data["time_bombs"]) == ["test_same_year_in_two_minutes"]
+    assert data["time_bombs"][0]["seen_failing_at"][5:16] == "12-31T23:59"
+
+
+def test_clock_changes_in_a_time_zone(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        """
+        from datetime import datetime, timedelta, timezone
+        from zoneinfo import ZoneInfo
+
+        def test_an_hour_from_now():
+            now = datetime.now(ZoneInfo("Europe/London"))
+            later = (now.astimezone(timezone.utc) + timedelta(hours=1)).astimezone(now.tzinfo)
+            assert later.replace(tzinfo=None) - now.replace(tzinfo=None) == timedelta(hours=1)
+        """
+    )
+    result, data = run_json(pytester, "--timebomb-at=dst:Europe/London")
+    assert result.ret == EXIT_TIME_BOMBS
+    (bomb,) = data["time_bombs"]
+    assert bomb["found_by"] == "30 minutes before a clock change in Europe/London"
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--timebomb-at=soon"], "pytest-timebomb: don't understand the date 'soon'. Use one of:"),
+        (["--timebomb-at=dst:Nowhere"], "pytest-timebomb: unknown time zone 'Nowhere'"),
+        (["-otimebomb_timeout=soon", "--timebomb"], "timebomb_timeout must be a number"),
+        (["-otimebomb_timeout=0", "--timebomb"], "timebomb_timeout must be a number"),
+    ],
+)
+def test_bad_settings_stop_the_run(
+    pytester: pytest.Pytester, args: list[str], message: str
+) -> None:
+    pytester.makepyfile("def test_fine(): pass")
+    result = run(pytester, *args)
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert message in result.stderr.str()
+    assert "Traceback" not in result.stderr.str()
+
+
+def test_fixed_date_that_has_gone_by(pytester: pytest.Pytester) -> None:
+    """The setting must not turn into a time bomb itself."""
+    pytester.makepyfile("def test_fine(): pass")
+    result = run(pytester, "--timebomb-at=2020-01-01", "--timebomb-at=tomorrow")
+    assert result.ret == 0
+    result.stdout.fnmatch_lines(["2020-01-01 has gone by, so it wasn't tried"])
+
+    result = run(pytester, "--timebomb-at=2020-01-01")
+    assert result.ret == EXIT_CHECK_FAILED
+    result.stdout.fnmatch_lines(["*didn't finish: all of the chosen dates have gone by"])
+
+
+# --- Accepting a known case ---
+
+
+@XDIST
+def test_accepted_time_bomb(pytester: pytest.Pytester, extra: tuple[str, ...]) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.mark.timebomb_ok(reason="certificate is renewed each year")
+        def test_known(): assert not {AFTER_EXPIRY}
+        """
+    )
+    result, data = run_json(pytester, "--strict-markers", *extra)
+    assert result.ret == 0
+    assert data["time_bombs"] == []
+    assert data["accepted"][0]["reason"] == "certificate is renewed each year"
+    assert data["accepted"][0]["first_fails_on"] == str(EXPIRY)
+    result.stdout.fnmatch_lines(
+        [f"*::test_known {FOUND}. Accepted: certificate is renewed each year", "None found. *"]
+    )
+
+
+@pytest.mark.parametrize("marker", ["timebomb_ok", "timebomb_ok()", "timebomb_ok(reason=' ')"])
+def test_marker_needs_a_reason(pytester: pytest.Pytester, marker: str) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.mark.{marker}
+        def test_known(): assert not {AFTER_EXPIRY}
+        """
+    )
+    result = run(pytester, "--timebomb")
+    assert result.ret == EXIT_TIME_BOMBS
+    result.stdout.fnmatch_lines(
+        [f"*::test_known {FOUND}", "*timebomb_ok marker is ignored because it has no reason."]
+    )
+
+
+def test_marker_is_known_without_the_option(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        "import pytest\n@pytest.mark.timebomb_ok(reason='x')\ndef test_fine(): pass"
+    )
+    assert run(pytester, "--strict-markers").ret == 0
+
+
+# --- Output ---
+
+
+def test_json(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_suite=SUITE)
+    _, data = run_json(pytester)
+    assert list(data) == [
+        "format",
+        "checked_at",
+        "finished",
+        "problem",
+        "tests_checked",
+        "reruns",
+        "seconds",
+        "dates_tried",
+        "dates_gone_by",
+        "time_bombs",
+        "accepted",
+        "unconfirmed",
+        "not_checked",
+    ]
+    assert (data["format"], data["finished"], data["problem"]) == (1, True, None)
+    assert data["tests_checked"] == 3
+    bomb = next(b for b in data["time_bombs"] if b["test"] == "test_suite.py::test_expires")
+    line = SUITE.strip().splitlines().index("def test_expires():") + 1
+    assert (bomb["file"], bomb["line"]) == ("test_suite.py", line)
+    assert bomb["first_fails_on"] == str(EXPIRY)
+    assert datetime.fromisoformat(bomb["seen_failing_at"]).date() == EXPIRY
+    assert datetime.fromisoformat(bomb["seen_failing_at"]).utcoffset() is not None
+    assert "assert " in bomb["error"]
+
+
+def test_json_that_cannot_be_written(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_fine(): pass")
+    pytester.path.joinpath("folder").mkdir()
+    result = run(pytester, "--timebomb-json=folder")
+    assert result.ret == EXIT_CHECK_FAILED
+    result.stdout.fnmatch_lines(["*didn't finish: can't write the JSON file: *"])
+
+
+def test_github_annotations(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = pytester.mkdir("project")
+    project.joinpath("pytest.ini").write_text("[pytest]\n")
+    project.joinpath("test_suite.py").write_text(
+        f"""\
+import pytest
+from datetime import date
+
+@pytest.mark.parametrize("text", ["100%, a:b"])
+def test_known(text): assert not {AFTER_EXPIRY}
+
+@pytest.mark.timebomb_ok(reason="fine")
+def test_accepted(): assert not {AFTER_EXPIRY}
+"""
+    )
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(pytester.path))
+    result = run(pytester, "--timebomb", "project")
+    (note,) = [line for line in result.outlines if line.startswith("::")]
+    # The decorator is on line 4, which is where Python says the function starts.
+    start = "::error file=project/test_suite.py,line=4,title=Time bomb::"
+    assert note.startswith(f"{start}test_suite.py::test_known[100%25, a:b] {FOUND}%0A")
+
+
+def test_quiet_run_has_no_progress(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile("def test_fine(): pass")
+    result = run(pytester, "--timebomb")
+    result.stdout.fnmatch_lines(["timebomb: 1 test at * (tomorrow)"])
+    run(pytester, "--timebomb", "-q").stdout.no_fnmatch_line("timebomb: *")
+
+
+# --- When a rerun goes wrong ---
+
+
+def test_test_that_crashes_later(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         f"""
         import os
         from datetime import date
 
-        def test_kills_python_later():
-            if date.today() >= date({EXPIRY.year}, {EXPIRY.month}, {EXPIRY.day}):
+        def test_kills_python():
+            if {AFTER_EXPIRY}:
                 os._exit(3)
         """
     )
     result = run(pytester, "--timebomb")
     assert result.ret == EXIT_CHECK_FAILED
-    result.stdout.fnmatch_lines(["The check for time bombs didn't finish: *"])
+    result.stdout.fnmatch_lines(["*didn't finish: *(the last test to start was *::test_kills_*"])
 
 
-def test_maxfail_does_not_hide_later_failures(pytester: pytest.Pytester) -> None:
-    pytester.makepyfile(SUITE)
-    result = run(pytester, "--timebomb", "-x")
-    assert result.ret == EXIT_TIME_BOMBS
-    result.stdout.fnmatch_lines_random(
-        ["*::test_expires passes now*", "*::test_expires_using_import_time passes now*"]
+def test_test_that_hangs_later(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        f"""
+        import time
+        from datetime import date
+
+        def test_waits():
+            while {AFTER_EXPIRY}:
+                time.sleep(0.1)
+        """
     )
+    result = run(pytester, "--timebomb", "-otimebomb_timeout=8")
+    assert result.ret == EXIT_CHECK_FAILED
+    result.stdout.fnmatch_lines(
+        ["*stopped because it took longer than 8 seconds (the last test to start was *_waits)*"]
+    )
+
+
+def test_normal_run_stopped_early(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        "import pytest\ndef test_fine(): pass\ndef test_stop(): raise KeyboardInterrupt"
+    )
+    result, data = run_json(pytester)
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    assert data["problem"] == "the normal run was stopped early"
+
+
+def test_no_tests(pytester: pytest.Pytester) -> None:
+    result = run(pytester, "--timebomb")
+    assert result.ret == pytest.ExitCode.NO_TESTS_COLLECTED
+    result.stdout.fnmatch_lines(["No passing tests to check."])
+
+
+# --- Being a good guest in someone else's test run ---
+
+
+def test_reruns_leave_the_first_results_alone(pytester: pytest.Pytester) -> None:
+    """Reports, the cache, coverage and temporary folders must come from the normal run."""
+    pytest.importorskip("pytest_cov")
+    pytester.makepyfile(
+        checked=f"""
+        from datetime import date
+
+        def check():
+            if {AFTER_EXPIRY}:
+                raise RuntimeError
+        """,
+        test_code="""
+        import checked
+
+        def test_check(tmp_path):
+            (tmp_path / "file.txt").write_text("kept")
+            checked.check()
+
+        def test_broken(): assert False
+        """,
+    )
+    args = ["--junitxml=junit.xml", "--basetemp=tmp", "--cov=checked", "--cov-report=json:cov.json"]
+    result, data = run_json(pytester, *args)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert names(data["time_bombs"]) == ["test_check"]
+
+    junit = pytester.path.joinpath("junit.xml").read_text(encoding="utf-8")
+    assert re.search(r'failures="1".* tests="2"', junit)
+    coverage = json.loads(pytester.path.joinpath("cov.json").read_text(encoding="utf-8"))
+    assert coverage["files"]["checked.py"]["missing_lines"] == [5]
+    assert not list(pytester.path.glob(".coverage.*"))
+    assert [p.read_text() for p in pytester.path.glob("tmp/test_check0/file.txt")] == ["kept"]
+    run(pytester, "--last-failed").assert_outcomes(failed=1)
+
+
+@pytest.mark.parametrize("option", ["--last-failed", "--stepwise", "--exitfirst", "--pdb"])
+def test_options_that_change_which_tests_run(pytester: pytest.Pytester, option: str) -> None:
+    pytester.makepyfile(SUITE)
+    result, data = run_json(pytester, option)
+    assert result.ret == EXIT_TIME_BOMBS
+    assert len(data["time_bombs"]) == 2
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-k", "expires"],
+        ["test_suite.py::test_expires", "test_suite.py::test_expires_using_import_time"],
+        ["-p", "no:cacheprovider", "-k", "expires", "--", "test_suite.py"],
+    ],
+)
+def test_reruns_use_the_same_arguments(pytester: pytest.Pytester, args: list[str]) -> None:
+    pytester.makepyfile(test_suite=SUITE, test_other="def test_other(): pass")
+    _, data = run_json(pytester, *args)
+    assert data["tests_checked"] == 2
+    assert names(data["time_bombs"]) == ["test_expires", "test_expires_using_import_time"]
+
+
+def test_only_the_files_needed_are_imported(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_suite=SUITE,
+        test_other="""
+        from pathlib import Path
+
+        with Path(__file__).with_name("imports.txt").open("a") as file:
+            file.write("x")
+
+        def test_other(): pass
+        """,
+    )
+    _, data = run_json(pytester)
+    dates = len(data["dates_tried"])
+    assert data["reruns"] > dates
+    assert len(pytester.path.joinpath("imports.txt").read_text()) == 1 + dates
+
+
+def test_run_from_another_folder(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytester.makeini("[pytest]")
+    pytester.mkdir("tests").joinpath("test_suite.py").write_text(SUITE)
+    pytester.mkdir("elsewhere")
+    monkeypatch.chdir(pytester.path / "elsewhere")
+    result = run(pytester, "--timebomb", "../tests")
+    assert result.ret == EXIT_TIME_BOMBS
+    result.stdout.fnmatch_lines([f"*tests/test_suite.py::test_expires {FOUND}"])
