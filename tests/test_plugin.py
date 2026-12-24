@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import time_machine
 
+from pytest_timebomb import _clock
 from pytest_timebomb.plugin import EXIT_CHECK_FAILED, EXIT_TIME_BOMBS
 
 # Far enough away to pass now and tomorrow. It's soon because each date in between that has
@@ -345,7 +347,18 @@ def test_async_and_unittest(pytester: pytest.Pytester) -> None:
     assert names(data["time_bombs"]) == ["test_async", "test_method"]
 
 
-FILE_SUITE = f"""
+@pytest.fixture
+def real_today(monkeypatch: pytest.MonkeyPatch) -> date:
+    """Run pytest with the real clock, even while --timebomb is checking these tests.
+
+    New files always get the real date, so tests about them need the two to agree.
+    """
+    monkeypatch.delenv(_clock.ENV_VAR, raising=False)
+    real = time_machine.escape_hatch
+    return date.fromtimestamp(real.time.time()) if real.is_travelling() else date.today()
+
+
+FILE_SUITE = """
 import os, shutil, time
 from datetime import date
 
@@ -385,13 +398,15 @@ def test_date_from_clock(tmp_path):
 
 def test_real_time_bomb(tmp_path):
     assert write(tmp_path).stat().st_size == 1
-    assert not {AFTER_EXPIRY}
+    assert date.today() < date.fromisoformat("EXPIRY")
 """
 
 
 @XDIST
-def test_new_files_are_not_time_bombs(pytester: pytest.Pytester, extra: tuple[str, ...]) -> None:
-    pytester.makepyfile(FILE_SUITE)
+def test_new_files_are_not_time_bombs(
+    pytester: pytest.Pytester, real_today: date, extra: tuple[str, ...]
+) -> None:
+    pytester.makepyfile(FILE_SUITE.replace("EXPIRY", str(real_today + timedelta(days=3))))
     _, data = run_json(pytester, *extra)
     assert names(data["time_bombs"]) == ["test_real_time_bomb"]
     assert names(data["unconfirmed"]) == [
@@ -406,7 +421,7 @@ def test_new_files_are_not_time_bombs(pytester: pytest.Pytester, extra: tuple[st
     }
 
 
-def test_known_false_alarms(pytester: pytest.Pytester) -> None:
+def test_known_false_alarms(pytester: pytest.Pytester, real_today: date) -> None:
     """The README lists these as limitations. If one stops being reported, update it."""
     pytester.makepyfile(
         """

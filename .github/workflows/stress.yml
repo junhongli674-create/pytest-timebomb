@@ -83,6 +83,20 @@ jobs:
           grep -q '"finished": true' ../results/timebomb.json
         env:
           DATES: ${{ matrix.dates }}
+      # If nothing was found above, make sure that something could have been.
+      - name: Find a time bomb planted among the project's tests
+        if: matrix.dates == 'default'
+        run: |
+          expires=$(date --date="+40 days" +%F)
+          cat > tests/test_planted_control.py <<EOF
+          from datetime import date
+
+          def test_planted():
+              assert date.today() < date.fromisoformat("$expires")
+          EOF
+          ../venv/bin/python -m pytest tests/test_planted_control.py \
+            --timebomb-json=../results/control.json > ../results/control.txt 2>&1 || true
+          grep "first_fails_on\": \"$expires\"" ../results/control.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || failure()
         with:
