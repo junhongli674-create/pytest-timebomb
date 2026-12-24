@@ -15,3 +15,11 @@ The first version, which will be 0.1.0.
 - Results as JSON, and as annotations in GitHub Actions.
 - Group repeated errors in the terminal report, while still counting every affected test.
 - Works with pytest-xdist.
+
+Fixed for anyone who installed it from GitHub before the first release:
+
+- Tests that leave the clock frozen or an environment variable changed no longer hide time bombs.
+- Tests with a skipped subtest are checked.
+- If pytest can't start a second time, the exit code is 11 and not 0.
+- Reruns no longer overwrite `--log-file` or upload anything with `--pastebin`.
+- The error shown is the one that failed the test, also for chained errors and exception groups.
