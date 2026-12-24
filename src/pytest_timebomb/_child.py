@@ -1,0 +1,31 @@
+"""Run pytest with the clock moved. Started by ``_runner`` as a separate process.
+
+The clock has to move before pytest, any plugin, any conftest or any test module is
+imported, so this file moves it first and imports pytest afterwards.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+
+def main(job_path: str) -> int:
+    job = json.loads(Path(job_path).read_text(encoding="utf-8"))
+    # Look for modules in the same places as the run that started us. This matters
+    # because `pytest` and `python -m pytest` don't search the same places.
+    sys.path[:] = job["sys_path"]
+
+    from pytest_timebomb import _clock
+
+    _clock.start_from_env()
+
+    import pytest
+
+    from pytest_timebomb import _recorder
+
+    recorder = _recorder.Recorder(Path(job["results"]), job["select"])
+    return int(pytest.main(job["args"], plugins=[recorder]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1]))

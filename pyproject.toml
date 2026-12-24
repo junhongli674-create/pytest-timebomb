@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pytest-timebomb"
+version = "0.1.0.dev0"
+description = "Find tests that pass today but will fail on a future date"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "opensourcedragon" }]
+requires-python = ">=3.11"
+dependencies = ["pytest>=8", "time-machine>=3"]
+keywords = ["pytest", "testing", "dates", "flaky", "ci"]
+classifiers = [
+  "Development Status :: 2 - Pre-Alpha",
+  "Framework :: Pytest",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Topic :: Software Development :: Testing",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Source = "https://github.com/opensourcedragon/pytest-timebomb"
+Issues = "https://github.com/opensourcedragon/pytest-timebomb/issues"
+
+[project.entry-points.pytest11]
+timebomb = "pytest_timebomb.plugin"
+
+[dependency-groups]
+dev = ["mypy", "pytest-xdist", "ruff", "tzdata; sys_platform == 'win32'"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pytest_timebomb"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "RUF", "SIM", "UP", "W"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
