@@ -300,6 +300,88 @@ def test_async_and_unittest(pytester: pytest.Pytester) -> None:
     assert names(data["time_bombs"]) == ["test_async", "test_method"]
 
 
+FILE_SUITE = f"""
+import os, shutil, time
+from datetime import date
+
+def write(folder):
+    folder.joinpath("a.txt").write_text("a")
+    return folder / "a.txt"
+
+def is_new(seconds):
+    return abs(time.time() - seconds) < 3600
+
+def test_path(tmp_path):
+    assert is_new(write(tmp_path).stat().st_mtime)
+
+def test_getmtime(tmp_path):
+    assert is_new(os.path.getmtime(write(tmp_path)))
+
+def test_nanoseconds_and_tuple(tmp_path):
+    status = os.lstat(write(tmp_path))
+    assert is_new(status.st_mtime_ns / 1e9) and is_new(status[8])
+
+def test_open_file(tmp_path):
+    with write(tmp_path).open() as file:
+        assert is_new(os.fstat(file.fileno()).st_mtime)
+
+def test_copy_keeps_date(tmp_path):
+    shutil.copy2(write(tmp_path), tmp_path / "b.txt")
+    assert is_new((tmp_path / "b.txt").stat().st_mtime)
+
+def test_chosen_date(tmp_path):
+    os.utime(write(tmp_path), (1000, 1000))
+    assert (tmp_path / "a.txt").stat().st_mtime == 1000
+
+def test_date_from_clock(tmp_path):
+    now = time.time()
+    os.utime(write(tmp_path), (now, now))
+    assert is_new((tmp_path / "a.txt").stat().st_mtime)
+
+def test_real_time_bomb(tmp_path):
+    assert write(tmp_path).stat().st_size == 1
+    assert not {AFTER_EXPIRY}
+"""
+
+
+@XDIST
+def test_new_files_are_not_time_bombs(pytester: pytest.Pytester, extra: tuple[str, ...]) -> None:
+    pytester.makepyfile(FILE_SUITE)
+    _, data = run_json(pytester, *extra)
+    assert names(data["time_bombs"]) == ["test_real_time_bomb"]
+    assert names(data["unconfirmed"]) == [
+        "test_copy_keeps_date",
+        "test_getmtime",
+        "test_nanoseconds_and_tuple",
+        "test_open_file",
+        "test_path",
+    ]
+    assert {entry["why"] for entry in data["unconfirmed"]} == {
+        "it didn't fail when the dates on new files were moved too"
+    }
+
+
+def test_known_false_alarms(pytester: pytest.Pytester) -> None:
+    """The README lists these as limitations. If one stops being reported, update it."""
+    pytester.makepyfile(
+        """
+        import os, subprocess, sys, time
+
+        def test_scandir(tmp_path):
+            tmp_path.joinpath("a.txt").write_text("a")
+            (entry,) = os.scandir(tmp_path)
+            assert abs(time.time() - entry.stat().st_mtime) < 3600
+
+        def test_other_program():
+            code = "import time; print(time.time())"
+            other = float(subprocess.check_output([sys.executable, "-c", code]))
+            assert abs(time.time() - other) < 3600
+        """
+    )
+    _, data = run_json(pytester)
+    assert names(data["time_bombs"]) == ["test_other_program", "test_scandir"]
+
+
 # --- Choosing dates ---
 
 

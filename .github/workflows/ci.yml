@@ -36,7 +36,25 @@ jobs:
           python-version: ${{ matrix.python }}
       # Test the built wheel, not the source folder.
       - run: uv sync --no-editable
-      - run: uv run --no-sync pytest -n auto
+      - run: uv run --no-sync pytest -n auto --ignore tests/test_sample.py
+
+  sample:
+    name: Sample suite on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --no-editable
+      - run: uv run --no-sync pytest -n 2 tests/test_sample.py
 
   checks:
     name: Lint and types
@@ -68,7 +86,7 @@ jobs:
       - run: |
           uv venv oldest
           uv pip install --python oldest --resolution lowest-direct . "pytest-xdist>=3.6"
-          oldest/bin/python -m pytest -n auto
+          oldest/bin/python -m pytest -n auto --ignore tests/test_sample.py
 
   own-time-bombs:
     name: Time bombs in our own tests
@@ -82,4 +100,4 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --no-editable
-      - run: uv run --no-sync pytest -n auto --timebomb
+      - run: uv run --no-sync pytest -n auto --timebomb --ignore tests/test_sample.py

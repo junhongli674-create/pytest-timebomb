@@ -31,4 +31,5 @@ jobs:
           python-version: ${{ matrix.python }}
       # Test the built wheel, not the source folder.
       - run: uv sync --no-editable
-      - run: uv run --no-sync pytest -n auto
+      - run: uv run --no-sync pytest -n auto --ignore tests/test_sample.py
+      - run: uv run --no-sync pytest -n 2 tests/test_sample.py

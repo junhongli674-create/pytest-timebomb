@@ -36,7 +36,7 @@ def look(
     test: PretendTest, moments: Sequence[Moment] = DEFAULTS, now: datetime = NOW
 ) -> tuple[Outcome, PretendRunner]:
     runner = PretendRunner({"test": test})
-    return search(runner, now, moments, ["test"]), runner
+    return search(runner, now, moments, ["test"], runner), runner
 
 
 @pytest.mark.parametrize("days", [1, 2, 3, 29, 30, 31, 32, 33, 100, 364, 365, 366, 367, 700, 797])
@@ -84,7 +84,7 @@ def test_bombs_with_the_same_date_share_runs() -> None:
 
     _, alone = look(passes)
     together = PretendRunner({str(number): passes for number in range(50)})
-    outcome = search(together, NOW, DEFAULTS, list(together.tests))
+    outcome = search(together, NOW, DEFAULTS, list(together.tests), together)
     assert len(outcome.time_bombs) == 50
     assert len(together.runs) == len(alone.runs)
 
@@ -138,7 +138,7 @@ def test_keeps_what_it_can_when_a_date_breaks_everything() -> None:
 
     runner = PretendRunner({"bomb": run_or_crash, "fine": lambda now: True})
     runner.tests["fine"] = lambda now: run_or_crash(now) or True
-    outcome = search(runner, NOW, DEFAULTS, ["bomb", "fine"])
+    outcome = search(runner, NOW, DEFAULTS, ["bomb", "fine"], runner)
     assert [bomb.test for bomb in outcome.time_bombs] == ["bomb"]
     assert outcome.problem == "crashed"
 

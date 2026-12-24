@@ -87,8 +87,10 @@ error next to the test.
 
 ## Limitations
 
-- The clock only moves inside Python. Databases, other servers, other programs and the dates on files still use the
-  real time. A test that compares one of those with Python's clock can be reported by mistake.
+- The clock only moves inside Python. Databases, other servers and other programs still use the real time. A test that
+  compares one of those with Python's clock can be reported by mistake.
+- Files that a test writes also get the real date. A test that fails only because of that isn't reported, unless it
+  reads the date with `os.scandir()` or something else that doesn't go through `os.stat()`.
 - Only failures on the dates it tries are found. A test that fails only on Sundays can be missed.
 - The search for the first day assumes that a test keeps failing once it starts. If it fails on and off, the date shown
   is a day on which it fails, but maybe not the first.

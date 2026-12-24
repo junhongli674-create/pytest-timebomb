@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from pytest_timebomb import _child, _clock
+from pytest_timebomb import _child, _clock, _files
 from pytest_timebomb._recorder import make_selection
 from pytest_timebomb._search import RunError, RunResult
 
@@ -35,8 +35,11 @@ class Runner:
     count: int = field(default=0, init=False)
     """How many reruns there have been."""
 
-    def run(self, when: datetime, tests: Sequence[str]) -> RunResult:
-        """Run the ``tests`` with the clock starting at ``when`` (naive local time)."""
+    def run(self, when: datetime, tests: Sequence[str], *, move_files: bool = False) -> RunResult:
+        """Run the ``tests`` with the clock starting at ``when`` (naive local time).
+
+        ``move_files`` also moves the dates on files that the tests write.
+        """
         self.count += 1
         # A test that hangs can leave programs behind that still use the folder.
         with tempfile.TemporaryDirectory(prefix="timebomb-", ignore_cleanup_errors=True) as name:
@@ -56,7 +59,7 @@ class Runner:
                     exit_code = subprocess.run(
                         [sys.executable, _child.__file__, str(job_path)],
                         cwd=self.cwd,
-                        env=_environment(when),
+                        env=_environment(when, move_files),
                         stdin=subprocess.DEVNULL,
                         stdout=output_file,
                         stderr=subprocess.STDOUT,
@@ -98,11 +101,13 @@ class Runner:
         return [*args[:end], *ours, *args[end:]]
 
 
-def _environment(when: datetime) -> dict[str, str]:
+def _environment(when: datetime, move_files: bool) -> dict[str, str]:
     # Stop coverage.py from measuring the reruns, which would mix them into the user's results.
     skip = ("COVERAGE_PROCESS_", "COV_CORE_")
     environment = {key: value for key, value in os.environ.items() if not key.startswith(skip)}
-    return {**environment, _clock.ENV_VAR: repr(when.timestamp())}
+    environment[_clock.ENV_VAR] = repr(when.timestamp())
+    environment[_files.ENV_VAR] = "1" if move_files else ""
+    return environment
 
 
 def _last_started(entries: Sequence[Mapping[str, Any]]) -> str:

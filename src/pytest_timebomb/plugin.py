@@ -13,6 +13,7 @@ import sys  # noqa: E402
 import time  # noqa: E402
 from collections.abc import Generator, Sequence  # noqa: E402
 from datetime import datetime  # noqa: E402
+from functools import partial  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Any  # noqa: E402
 
@@ -209,14 +210,16 @@ class Finder:
         quiet = getattr(self.config.option, "verbose", 0) < 0
         terminal: Any = self.config.pluginmanager.get_plugin("terminalreporter")
 
-        def run(when: datetime, some: Sequence[str], why: str) -> _search.RunResult:
+        def run(
+            when: datetime, some: Sequence[str], why: str, move_files: bool = False
+        ) -> _search.RunResult:
             if terminal is not None and not quiet:
                 terminal.ensure_newline()
                 count = f"{len(some)} test{'s' if len(some) > 1 else ''}"
                 terminal.write_line(f"timebomb: {count} at {when:%Y-%m-%d %H:%M} ({why})")
-            return runner.run(when, some)
+            return runner.run(when, some, move_files=move_files)
 
-        return _search.search(run, now, moments, tests)
+        return _search.search(run, now, moments, tests, partial(run, move_files=True))
 
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
         if self.report is None:

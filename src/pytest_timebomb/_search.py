@@ -10,9 +10,6 @@ from datetime import datetime, time, timedelta
 
 from pytest_timebomb._dates import Moment
 
-CONFIRM_ROUNDS = 2
-"""How often each result is repeated, on the failing date and today, before it's believed."""
-
 DAY = timedelta(days=1)
 
 
@@ -89,8 +86,13 @@ Run = Callable[[datetime, Sequence[str], str], RunResult]
 """Run some tests at a moment. The last argument says why, to show the user."""
 
 
-def search(run: Run, now: datetime, moments: Iterable[Moment], tests: Sequence[str]) -> Outcome:
-    """Look for tests that pass at ``now`` and fail at one of the moments."""
+def search(
+    run: Run, now: datetime, moments: Iterable[Moment], tests: Sequence[str], run_moving_files: Run
+) -> Outcome:
+    """Look for tests that pass at ``now`` and fail at one of the moments.
+
+    ``run_moving_files`` does the same as ``run``, but the dates on new files move as well.
+    """
     outcome = Outcome()
     suspects: dict[str, _Suspect] = {}
     try:
@@ -101,11 +103,19 @@ def search(run: Run, now: datetime, moments: Iterable[Moment], tests: Sequence[s
         return outcome
 
     try:
-        _keep_consistent(run, now, suspects, outcome, on_date=False)
+        _keep_passing_now(run, now, suspects, outcome)
         _bisect(run, suspects)
         _check_end_of_day(run, suspects)
-        for _ in range(CONFIRM_ROUNDS):
-            _keep_consistent(run, now, suspects, outcome, on_date=True)
+        # Repeat each result twice, on the failing date and today, before it's believed.
+        _keep_failing_later(run, suspects, outcome, "it didn't fail again on the same date")
+        _keep_passing_now(run, now, suspects, outcome)
+        _keep_failing_later(
+            run_moving_files,
+            suspects,
+            outcome,
+            "it didn't fail when the dates on new files were moved too",
+        )
+        _keep_passing_now(run, now, suspects, outcome)
     except RunError as error:
         outcome.problem = outcome.problem or str(error)
         for test in suspects:
@@ -189,25 +199,31 @@ def _check_end_of_day(run: Run, suspects: dict[str, _Suspect]) -> None:
                 suspects[test].bomb.fails_at = when
 
 
-def _keep_consistent(
-    run: Run, now: datetime, suspects: dict[str, _Suspect], outcome: Outcome, *, on_date: bool
+def _drop(suspects: dict[str, _Suspect], outcome: Outcome, test: str, reason: str) -> None:
+    outcome.unconfirmed[test] = reason
+    del suspects[test]
+
+
+def _keep_failing_later(
+    run: Run, suspects: dict[str, _Suspect], outcome: Outcome, reason: str
 ) -> None:
-    """Drop suspects that don't fail on their date or don't pass today."""
+    """Drop suspects that don't fail again on their date."""
+    for when, tests in _group((s.bomb.fails_at, test) for test, s in suspects.items()):
+        result = run(when, tests, "confirming")
+        for test in tests:
+            if test in result.failed:
+                suspects[test].bomb.error = result.failed[test]
+            else:
+                _drop(suspects, outcome, test, reason)
 
-    def drop(test: str, reason: str) -> None:
-        outcome.unconfirmed[test] = reason
-        del suspects[test]
 
-    if on_date:
-        for when, tests in _group((s.bomb.fails_at, test) for test, s in suspects.items()):
-            result = run(when, tests, "confirming")
-            for test in tests:
-                if test in result.failed:
-                    suspects[test].bomb.error = result.failed[test]
-                else:
-                    drop(test, "it didn't fail again on the same date")
-    if suspects:
-        result = run(now, list(suspects), "confirming that today still passes")
-        for test in list(suspects):
-            if test not in result.passed:
-                drop(test, "it didn't pass when rerun with today's date")
+def _keep_passing_now(
+    run: Run, now: datetime, suspects: dict[str, _Suspect], outcome: Outcome
+) -> None:
+    """Drop suspects that don't pass again today."""
+    if not suspects:
+        return
+    result = run(now, list(suspects), "confirming that today still passes")
+    for test in list(suspects):
+        if test not in result.passed:
+            _drop(suspects, outcome, test, "it didn't pass when rerun with today's date")

@@ -11,6 +11,8 @@ from typing import Any
 
 import time_machine
 
+from pytest_timebomb import _files
+
 ENV_VAR = "PYTEST_TIMEBOMB_CLOCK"
 
 _target = 0.0
@@ -26,6 +28,7 @@ def start_from_env() -> None:
     _target = float(target)
     # A plain timestamp leaves the time zone alone, and the clock keeps ticking.
     _clock = time_machine.travel(_target, tick=True).start()
+    _files.follow_clock(_target)
 
 
 def stay_on_date() -> None:
@@ -36,3 +39,4 @@ def stay_on_date() -> None:
     """
     if _clock is not None and date.fromtimestamp(time.time()) != date.fromtimestamp(_target):
         _clock.move_to(_target, tick=True)
+        _files.follow_clock(_target)

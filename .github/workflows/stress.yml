@@ -1,0 +1,90 @@
+name: Try on public projects
+
+# Runs the plugin on other projects' tests, to look for wrong results. Started by hand.
+# The results are written up in docs/stress-test.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ matrix.repo }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: arrow-py/arrow
+            ref: 2224255c4acc594d734cef0bbc83360452a67983
+            install: -e . -r requirements/requirements-tests.txt
+          - repo: dateutil/dateutil
+            ref: b06a4e661a5439e7214497413363c81686d8e1e0
+            install: -e . -r requirements-dev.txt
+          - repo: pallets/itsdangerous
+            ref: 672971d66a2ef9f85151e53283113f33d642dabd
+            install: -e . --group tests
+          - repo: jpadilla/pyjwt
+            ref: 0d231bfe088fc9af9a102ad04533daa50cbb2ac5
+            install: -e .[crypto] --group tests
+          - repo: pallets/werkzeug
+            ref: 48d43973bb934b4dd918a071f88c59deea84fdf0
+            install: -e . --group tests
+    defaults:
+      run:
+        working-directory: project
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: project
+          fetch-depth: 0 # Some projects work out their version from their tags.
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv build --wheel --out-dir ../dist ../plugin
+      - run: |
+          uv venv ../venv
+          uv pip install --python ../venv $INSTALL ../dist/*.whl
+        env:
+          INSTALL: ${{ matrix.install }}
+      # Exit codes 0, 10 and 11 come from the plugin. Anything else means that the project's
+      # own tests failed, or that the plugin broke something.
+      - name: Without the plugin's check
+        run: |
+          mkdir ../results
+          time ../venv/bin/python -m pytest -q -p no:cacheprovider > ../results/normal.txt 2>&1 || echo "exit code $?"
+          tail -n 3 ../results/normal.txt
+      - name: Default dates
+        run: |
+          code=0
+          time ../venv/bin/python -m pytest --timebomb-json=../results/default.json > ../results/default.txt 2>&1 || code=$?
+          echo "exit code $code"
+          sed -n '/= time bombs =/,$p' ../results/default.txt
+          [[ $code =~ ^(0|10|11)$ ]]
+      - name: Many more dates
+        if: success() || failure()
+        run: |
+          code=0
+          ../venv/bin/python -m pytest --timebomb-json=../results/more.json \
+            --timebomb-at=defaults --timebomb-at=year-end --timebomb-at=dst:Europe/London \
+            --timebomb-at=dst:America/New_York --timebomb-at=5y --timebomb-at=12y \
+            --timebomb-at=30y > ../results/more.txt 2>&1 || code=$?
+          echo "exit code $code"
+          sed -n '/= time bombs =/,$p' ../results/more.txt
+          [[ $code =~ ^(0|10|11)$ ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || failure()
+        with:
+          name: ${{ strategy.job-index }}
+          path: results
