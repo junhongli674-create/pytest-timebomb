@@ -26,6 +26,8 @@ class RunResult:
     """Test ID to error text."""
     skipped: set[str] = field(default_factory=set)
     """Tests that were found but neither passed nor failed."""
+    start_error: str = ""
+    """The last output of a pytest that couldn't start, so that every test counts as failed."""
 
     def saw(self, test: str) -> bool:
         return test in self.passed or test in self.failed or test in self.skipped
@@ -224,6 +226,11 @@ def _keep_passing_now(
     if not suspects:
         return
     result = run(now, list(suspects), "confirming that today still passes")
+    if result.start_error:
+        raise RunError(
+            "pytest can't start a second time, even with today's date. Its last output was:\n"
+            f"{result.start_error}"
+        )
     for test in list(suspects):
         if test not in result.passed:
             _drop(suspects, outcome, test, "it didn't pass when rerun with today's date")

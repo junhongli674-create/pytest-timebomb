@@ -201,17 +201,30 @@ def _headline(bomb: TimeBomb) -> str:
 
 def main_error(text: str) -> str:
     """Pick the most useful line from pytest's description of a failure."""
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines = [line for line in _last_exception(text).splitlines() if line.strip()]
     for line in lines:
         if line.startswith("E "):
             return line[1:].strip()
+        # Exception groups are drawn as a tree, with this at the top.
+        if group := re.match(r"\s*\| (\S.*\(\d+ sub-exceptions?\))$", line):
+            return group[1]
     return lines[-1].strip() if lines else "no error text"
 
 
 def place_of_error(text: str) -> str:
     """Return the file and line of the failure, if pytest's description has them."""
-    places = re.findall(r"^(?!E )(\S.*?:\d+): \S", text, re.MULTILINE)
+    places = re.findall(r"^(?!E )(\S.*?:\d+): \S", _last_exception(text), re.MULTILINE)
     return str(places[-1]) if places else ""
+
+
+def _last_exception(text: str) -> str:
+    """Leave out the exceptions that led to the one that failed the test."""
+    return re.split(
+        r"^(?:The above exception was the direct cause of the following exception"
+        r"|During handling of the above exception, another exception occurred):$",
+        text,
+        flags=re.MULTILINE,
+    )[-1]
 
 
 def show_minute(when: datetime) -> str:

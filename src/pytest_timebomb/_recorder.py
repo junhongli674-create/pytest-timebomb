@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -71,8 +72,14 @@ def prepare(config: pytest.Config, selection: Selection) -> None:
     option.stepwise = option.stepwise_skip = option.stepwise_reset = False
     # Nobody is there to use a debugger.
     option.usepdb = option.trace = False
-    # Don't replace the report of the normal run.
-    option.xmlpath = None
+    # Don't replace the report and the log of the normal run, or upload anything.
+    option.xmlpath = option.pastebin = None
+    option.log_file = os.devnull
+
+
+def is_skipped_subtest(report: pytest.TestReport) -> bool:
+    """Say whether this is only a part of a test. The rest of the test still counts."""
+    return report.skipped and hasattr(report, "context")
 
 
 def is_not_needed(config: pytest.Config, path: Path) -> bool:
@@ -152,6 +159,8 @@ class Recorder:
         self._write(kind="start", id=nodeid)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if is_skipped_subtest(report):
+            return
         self._write(
             kind="test",
             id=getattr(report, "timebomb_id", report.nodeid),

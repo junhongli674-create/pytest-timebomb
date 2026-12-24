@@ -218,6 +218,90 @@ def test_shared_conftest_error_is_reported_once(pytester: pytest.Pytester) -> No
     assert len(data["time_bombs"]) == 7
 
 
+def test_project_that_cannot_run_twice(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(
+        """
+        from pathlib import Path
+
+        Path(__file__).with_name("lock").touch(exist_ok=False)
+        """
+    )
+    pytester.makepyfile("def test_fine(): pass")
+    result, data = run_json(pytester)
+    assert result.ret == EXIT_CHECK_FAILED
+    assert "even with today's date" in data["problem"]
+    assert "FileExistsError" in data["problem"]
+
+
+@pytest.mark.parametrize("library", ["freezegun", "time_machine"])
+def test_tests_that_do_not_clean_up(pytester: pytest.Pytester, library: str) -> None:
+    """A clock left frozen, or a changed environment, must not reach the reruns."""
+    pytest.importorskip(library)
+    start = {
+        "freezegun": "freezegun.freeze_time('2020-01-01')",
+        "time_machine": "time_machine.travel('2020-01-01')",
+    }[library]
+    pytester.makepyfile(
+        f"""
+        import os
+        from datetime import date
+
+        import {library}
+
+        def test_expires():
+            assert "LEFT_BEHIND" not in os.environ
+            assert not {AFTER_EXPIRY}
+
+        def test_leaves_a_mess():
+            os.environ["LEFT_BEHIND"] = "1"
+            {start}.start()
+        """
+    )
+    result, data = run_json(pytester)
+    assert result.ret == EXIT_TIME_BOMBS
+    assert names(data["time_bombs"]) == ["test_expires"]
+    assert data["checked_at"][:4] != "2020"
+
+
+def test_changed_ids_when_the_run_stops_early(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        @pytest.mark.parametrize("case", ["fine", "expires", "broken", "not run"], ids=lambda case:
+            f"{{case}} {{date.today()}}")
+        def test_case(case):
+            assert case != "broken"
+            assert case != "expires" or not {AFTER_EXPIRY}
+        """
+    )
+    result, data = run_json(pytester, "--exitfirst")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    (bomb,) = data["time_bombs"]
+    assert "[expires " in bomb["test"]
+
+
+@XDIST
+@pytest.mark.skipif(pytest.version_tuple < (9,), reason="Subtests came with pytest 9")
+def test_test_with_a_skipped_subtest(pytester: pytest.Pytester, extra: tuple[str, ...]) -> None:
+    pytester.makepyfile(
+        f"""
+        import pytest
+        from datetime import date
+
+        def test_parts(subtests):
+            with subtests.test("one"):
+                pytest.skip("not on this computer")
+            with subtests.test("two"):
+                assert not {AFTER_EXPIRY}
+        """
+    )
+    result, data = run_json(pytester, *extra)
+    assert result.ret == EXIT_TIME_BOMBS
+    assert names(data["time_bombs"]) == ["test_parts"]
+
+
 def test_fixture_that_fails_later(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         f"""
@@ -564,6 +648,7 @@ def test_clock_changes_in_a_time_zone(pytester: pytest.Pytester) -> None:
     [
         (["--timebomb-at=soon"], "pytest-timebomb: don't understand the date 'soon'. Use one of:"),
         (["--timebomb-at=dst:Nowhere"], "pytest-timebomb: unknown time zone 'Nowhere'"),
+        (["-otimebomb_dates=", "--timebomb"], "the timebomb_dates setting is empty"),
         (["-otimebomb_timeout=soon", "--timebomb"], "timebomb_timeout must be a number"),
         (["-otimebomb_timeout=0", "--timebomb"], "timebomb_timeout must be a number"),
         (["-otimebomb_json=True", "--timebomb"], "timebomb_json must be a file name"),
@@ -725,6 +810,32 @@ def test_says_where_it_failed(pytester: pytest.Pytester) -> None:
     result.stdout.no_fnmatch_line("Add -v*")
 
 
+def test_shows_the_error_that_failed_the_test(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_suite=f"""
+        from datetime import date
+
+        def test_chain():
+            if {AFTER_EXPIRY}:
+                try:
+                    raise KeyError("came first")
+                except KeyError as error:
+                    raise ValueError("came last") from error
+
+        def test_group():
+            if {AFTER_EXPIRY}:
+                raise ExceptionGroup("two problems", [KeyError("a"), ValueError("b")])
+        """
+    )
+    result, _ = run_json(pytester)
+    result.stdout.fnmatch_lines(
+        [
+            "    clock at *: ValueError: came last (test_suite.py:8)",
+            "    clock at *: ExceptionGroup: two problems (2 sub-exceptions)",
+        ]
+    )
+
+
 @pytest.mark.parametrize("style", ["long", "short", "line", "native", "no"])
 def test_traceback_styles(pytester: pytest.Pytester, style: str) -> None:
     pytester.makepyfile(test_suite=SUITE)
@@ -835,8 +946,21 @@ def test_no_tests(pytester: pytest.Pytester) -> None:
 
 
 def test_reruns_leave_the_first_results_alone(pytester: pytest.Pytester) -> None:
-    """Reports, the cache, coverage and temporary folders must come from the normal run."""
+    """Reports, logs, the cache, coverage and temporary folders must come from the normal run."""
     pytest.importorskip("pytest_cov")
+    pytester.makeconftest(
+        """
+        from pathlib import Path
+        from _pytest import pastebin
+
+        def upload(contents):
+            with Path(__file__).with_name("uploads.txt").open("a") as file:
+                file.write("x")
+            return "https://example.org"
+
+        pastebin.create_new_paste = upload
+        """
+    )
     pytester.makepyfile(
         checked=f"""
         from datetime import date
@@ -846,16 +970,21 @@ def test_reruns_leave_the_first_results_alone(pytester: pytest.Pytester) -> None
                 raise RuntimeError
         """,
         test_code="""
+        import logging
         import checked
 
         def test_check(tmp_path):
+            logging.warning("checking")
             (tmp_path / "file.txt").write_text("kept")
             checked.check()
 
-        def test_broken(): assert False
+        def test_broken():
+            logging.warning("breaking")
+            assert False
         """,
     )
     args = ["--junitxml=junit.xml", "--basetemp=tmp", "--cov=checked", "--cov-report=json:cov.json"]
+    args += ["--log-file=run.log", "--pastebin=all"]
     result, data = run_json(pytester, *args)
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     assert names(data["time_bombs"]) == ["test_check"]
@@ -866,6 +995,8 @@ def test_reruns_leave_the_first_results_alone(pytester: pytest.Pytester) -> None
     assert coverage["files"]["checked.py"]["missing_lines"] == [5]
     assert not list(pytester.path.glob(".coverage.*"))
     assert [p.read_text() for p in pytester.path.glob("tmp/test_check0/file.txt")] == ["kept"]
+    assert "breaking" in pytester.path.joinpath("run.log").read_text(encoding="utf-8")
+    assert pytester.path.joinpath("uploads.txt").read_text() == "x"
     run(pytester, "--last-failed").assert_outcomes(failed=1)
 
 
@@ -882,7 +1013,7 @@ def test_options_that_change_which_tests_run(pytester: pytest.Pytester, option: 
     [
         ["-k", "expires"],
         ["test_suite.py::test_expires", "test_suite.py::test_expires_using_import_time"],
-        ["-p", "no:cacheprovider", "-k", "expires", "--", "test_suite.py"],
+        ["-p", "no:cacheprovider", "--strict-config", "-k", "expires", "--", "test_suite.py"],
     ],
 )
 def test_reruns_use_the_same_arguments(pytester: pytest.Pytester, args: list[str]) -> None:
@@ -890,6 +1021,16 @@ def test_reruns_use_the_same_arguments(pytester: pytest.Pytester, args: list[str
     _, data = run_json(pytester, *args)
     assert data["tests_checked"] == 2
     assert names(data["time_bombs"]) == ["test_expires", "test_expires_using_import_time"]
+
+
+def test_started_from_python_with_a_path(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_suite=SUITE)
+    code = """if True:
+        import pytest
+        from pathlib import Path
+        raise SystemExit(pytest.main([Path("test_suite.py"), "--timebomb-at=5d"]))
+    """
+    assert pytester.run(sys.executable, "-c", code).ret == EXIT_TIME_BOMBS
 
 
 def test_only_the_files_needed_are_imported(pytester: pytest.Pytester) -> None:
