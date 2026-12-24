@@ -205,7 +205,8 @@ class Finder:
         moments: Sequence[_dates.Moment],
         tests: Sequence[str],
     ) -> _search.Outcome:
-        quiet = self.config.get_verbosity() < 0
+        # Neither of these exists with `-p no:terminal`.
+        quiet = getattr(self.config.option, "verbose", 0) < 0
         terminal: Any = self.config.pluginmanager.get_plugin("terminalreporter")
 
         def run(when: datetime, some: Sequence[str], why: str) -> _search.RunResult:

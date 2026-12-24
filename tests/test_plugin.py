@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -521,6 +522,13 @@ def test_quiet_run_has_no_progress(pytester: pytest.Pytester) -> None:
     run(pytester, "--timebomb", "-q").stdout.no_fnmatch_line("timebomb: *")
 
 
+def test_works_without_a_terminal_reporter(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(SUITE)
+    result, data = run_json(pytester, "-p", "no:terminal")
+    assert result.ret == EXIT_TIME_BOMBS
+    assert len(data["time_bombs"]) == 2
+
+
 # --- When a rerun goes wrong ---
 
 
@@ -565,6 +573,26 @@ def test_normal_run_stopped_early(pytester: pytest.Pytester) -> None:
     result, data = run_json(pytester)
     assert result.ret == pytest.ExitCode.INTERRUPTED
     assert data["problem"] == "the normal run was stopped early"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends a POSIX signal, like Ctrl-C")
+def test_interrupted_during_a_rerun(pytester: pytest.Pytester) -> None:
+    # Shells make programs in the background ignore Ctrl-C, and these tests may be run that way.
+    pytester.makeconftest("import signal\nsignal.signal(signal.SIGINT, signal.default_int_handler)")
+    pytester.makepyfile(
+        f"""
+        import os, signal, time
+        from datetime import date
+
+        def test_presses_ctrl_c():
+            if {AFTER_EXPIRY}:
+                os.kill(os.getppid(), signal.SIGINT)
+                time.sleep(5)
+        """
+    )
+    result, data = run_json(pytester)
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    assert data["problem"] == "it was interrupted"
 
 
 def test_no_tests(pytester: pytest.Pytester) -> None:
