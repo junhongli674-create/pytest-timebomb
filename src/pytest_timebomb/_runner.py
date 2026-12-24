@@ -28,6 +28,8 @@ class Runner:
     timeout: float
     """The most seconds that one rerun may take."""
     extra_args: Sequence[str] = ()
+    workers: int = 0
+    """How many pytest-xdist workers the normal run used."""
     collected: Sequence[str] = ()
     """The IDs of all the tests in the normal run, in order."""
     count: int = field(default=0, init=False)
@@ -41,7 +43,7 @@ class Runner:
             folder = Path(name)
             results, output = folder / "results.jsonl", folder / "output.txt"
             job = {
-                "args": self._args(folder),
+                "args": self._args(folder, len(tests)),
                 "sys_path": list(self.sys_path),
                 "selection": make_selection(tests, self.collected),
                 "results": str(results),
@@ -78,7 +80,7 @@ class Runner:
             )
         return read_results(entries, tests, exit_code, text, when)
 
-    def _args(self, folder: Path) -> list[str]:
+    def _args(self, folder: Path, test_count: int) -> list[str]:
         """Return the user's arguments, plus ours to leave their files alone."""
         ours = [
             *self.extra_args,
@@ -87,6 +89,9 @@ class Runner:
             *("-o", f"cache_dir={folder / 'cache'}"),
             f"--basetemp={folder / 'tmp'}",
         ]
+        if self.workers > test_count:
+            # The others would have nothing to do, and starting them takes time.
+            ours.append(f"-n{test_count}")
         args = list(self.args)
         # Anything after "--" is a file name.
         end = args.index("--") if "--" in args else len(args)

@@ -10,8 +10,9 @@ import pytest
 
 from pytest_timebomb.plugin import EXIT_CHECK_FAILED, EXIT_TIME_BOMBS
 
-# Far enough away to pass now, tomorrow and in a month, and to fail in a year.
-EXPIRY = date.today() + timedelta(days=100)
+# Far enough away to pass now and tomorrow. It's soon because each date in between that has
+# to be searched makes these tests slower; test_search.py covers longer searches.
+EXPIRY = date.today() + timedelta(days=3)
 
 SUITE = f"""
 from datetime import date, datetime
@@ -45,6 +46,9 @@ def run(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
 
 
 def run_json(pytester: pytest.Pytester, *args: str) -> tuple[pytest.RunResult, dict[str, Any]]:
+    """Try one date after EXPIRY, unless the test chooses its own, and return the JSON too."""
+    if not any(arg.startswith("--timebomb-at") for arg in args):
+        args = ("--timebomb-at=5d", *args)
     # Ours go first, because one test ends its arguments with "--" and a file name.
     result = run(pytester, "--timebomb", "--timebomb-json=out.json", *args)
     return result, json.loads(Path(pytester.path, "out.json").read_text(encoding="utf-8"))
@@ -300,9 +304,9 @@ def test_async_and_unittest(pytester: pytest.Pytester) -> None:
 
 def test_option_replaces_the_default_dates(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(SUITE)
-    result = run(pytester, "--timebomb-at=2d", "--timebomb-at=1w")
+    result = run(pytester, "--timebomb-at=1d", "--timebomb-at=2d")
     assert result.ret == 0
-    days = ", ".join(str(date.today() + timedelta(days=n)) for n in (2, 7))
+    days = ", ".join(str(date.today() + timedelta(days=n)) for n in (1, 2))
     result.stdout.fnmatch_lines([f"None found. Dates tried: {days}. 2 reruns took *"])
 
 
@@ -312,14 +316,14 @@ def test_settings(pytester: pytest.Pytester, table: str) -> None:
         pytest.skip("this table is new in pytest 9")
     pytester.makepyfile(SUITE)
     if table == "[pytest]":
-        settings = "timebomb_dates =\n    2d\n    1w\ntimebomb_json = reports/bombs.json\n"
+        settings = "timebomb_dates =\n    1d\n    2d\ntimebomb_json = reports/bombs.json\n"
         pytester.path.joinpath("pytest.ini").write_text(f"{table}\n{settings}")
     else:
-        settings = 'timebomb_dates = ["2d", "1w"]\ntimebomb_json = "reports/bombs.json"\n'
+        settings = 'timebomb_dates = ["1d", "2d"]\ntimebomb_json = "reports/bombs.json"\n'
         pytester.path.joinpath("pyproject.toml").write_text(f"{table}\n{settings}")
     assert run(pytester, "--timebomb", "--strict-config").ret == 0
     data = json.loads(pytester.path.joinpath("reports/bombs.json").read_text(encoding="utf-8"))
-    assert [entry["name"] for entry in data["dates_tried"]] == ["2 days ahead", "1 week ahead"]
+    assert [entry["name"] for entry in data["dates_tried"]] == ["1 day ahead", "2 days ahead"]
 
 
 @XDIST
@@ -547,7 +551,7 @@ def test_test_that_hangs_later(pytester: pytest.Pytester) -> None:
                 time.sleep(0.1)
         """
     )
-    result = run(pytester, "--timebomb", "-otimebomb_timeout=8")
+    result = run(pytester, "--timebomb-at=5d", "-otimebomb_timeout=8")
     assert result.ret == EXIT_CHECK_FAILED
     result.stdout.fnmatch_lines(
         ["*stopped because it took longer than 8 seconds (the last test to start was *_waits)*"]
@@ -646,6 +650,21 @@ def test_only_the_files_needed_are_imported(pytester: pytest.Pytester) -> None:
     dates = len(data["dates_tried"])
     assert data["reruns"] > dates
     assert len(pytester.path.joinpath("imports.txt").read_text()) == 1 + dates
+
+
+def test_reruns_start_no_more_workers_than_tests(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        """
+        import os
+        from pathlib import Path
+
+        def test_workers():
+            with Path(__file__).with_name("workers.txt").open("a") as file:
+                file.write(os.environ["PYTEST_XDIST_WORKER_COUNT"])
+        """
+    )
+    assert run(pytester, "--timebomb-at=1d", "-n3").ret == 0
+    assert pytester.path.joinpath("workers.txt").read_text() == "31"
 
 
 def test_run_from_another_folder(

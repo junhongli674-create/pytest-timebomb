@@ -194,6 +194,7 @@ class Finder:
             sys_path=_SYS_PATH,
             timeout=self.timeout or max(300, 10 * normal_run_seconds),
             extra_args=["--no-cov"] if config.pluginmanager.hasplugin("_cov") else [],
+            workers=getattr(config.option, "numprocesses", None) or 0,
             collected=self.collected,
         )
 
