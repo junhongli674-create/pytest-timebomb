@@ -24,7 +24,9 @@ def block(language: str, containing: str) -> str:
 
 
 def run_on_that_day(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {key: value for key, value in os.environ.items() if key != "GITHUB_ACTIONS"}
+    env = os.environ.copy()
+    env.pop("GITHUB_ACTIONS", None)
+    env.pop("GITHUB_STEP_SUMMARY", None)
     env |= {_clock.ENV_VAR: repr(WRITTEN_ON.timestamp()), "TZ": "UTC"}
     return subprocess.run(
         [sys.executable, "-m", "pytest", *args],

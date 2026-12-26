@@ -68,7 +68,9 @@ def test_finds_exactly_what_was_planted(tmp_path: Path, extra: tuple[str, ...]) 
     folder.joinpath("pytest.ini").write_text(
         "[pytest]\nasyncio_default_fixture_loop_scope = function\n", encoding="utf-8"
     )
-    env = {key: value for key, value in os.environ.items() if key != "GITHUB_ACTIONS"}
+    env = os.environ.copy()
+    env.pop("GITHUB_ACTIONS", None)
+    env.pop("GITHUB_STEP_SUMMARY", None)
     env |= {_clock.ENV_VAR: repr(NOW.timestamp()), "TZ": "UTC"}
     dates = ("--timebomb-at=defaults", "--timebomb-at=year-end", "--timebomb-at=dst:Europe/London")
     done = subprocess.run(

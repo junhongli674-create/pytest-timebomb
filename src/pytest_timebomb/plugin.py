@@ -31,6 +31,24 @@ EXIT_CHECK_FAILED = 11
 _SYS_PATH = list(sys.path)
 
 
+class Start:
+    """What a run started with. Tests can change all of it and forget to put it back."""
+
+    # Kept here because freezegun replaces the clocks that it finds directly in a module.
+    _seconds = staticmethod(time.monotonic)
+
+    def __init__(self) -> None:
+        self.now = datetime.now()
+        self.environ = dict(os.environ)
+        self._started = self._seconds()
+
+    def seconds_since(self) -> float:
+        return self._seconds() - self._started
+
+
+START = pytest.StashKey[Start]()
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("timebomb", "finding tests that will fail on a future date")
     group.addoption(
@@ -64,6 +82,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "The most seconds that one --timebomb rerun may take. By default, 300 or ten times as "
         "long as the normal run, whichever is longer.",
     )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
+    early_config.stash[START] = Start()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -124,10 +147,13 @@ class Finder:
 
     def __init__(self, config: pytest.Config) -> None:
         self.config = config
-        self.started = time.monotonic()
+        # pytest skips that hook for a plugin that is loaded by a conftest.py.
+        self.start = config.stash.get(START, None) or Start()
         self.specs: list[str] = config.option.timebomb_at or config.getini("timebomb_dates")
+        if not self.specs:
+            raise pytest.UsageError("pytest-timebomb: the timebomb_dates setting is empty")
         try:
-            _dates.resolve(self.specs, datetime.now())
+            _dates.resolve(self.specs, self.start.now)
         except _dates.DateError as error:
             raise pytest.UsageError(f"pytest-timebomb: {error}") from None
         self.timeout = _read_timeout(config.getini("timebomb_timeout"))
@@ -141,6 +167,8 @@ class Finder:
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self.collected = [item.nodeid for item in session.items]
+        # Not only from the reports, because --exitfirst can stop before some tests.
+        self.positions = {item.nodeid: _recorder.position(item) for item in session.items}
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_xdist_node_collection_finished(self, ids: Sequence[str]) -> None:
@@ -148,7 +176,10 @@ class Finder:
         self.collected = list(ids)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        self.positions[report.nodeid] = getattr(report, "timebomb_position", 0)
+        if _recorder.is_skipped_subtest(report):
+            return
+        if hasattr(report, "timebomb_position"):
+            self.positions[report.nodeid] = report.timebomb_position
         if not report.passed:
             self.not_passed.add(report.nodeid)
         elif report.when == "call":
@@ -162,19 +193,19 @@ class Finder:
     # Last, so that other plugins have saved the results of the normal run.
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        now = datetime.now()
+        now = self.start.now
         tests = {id: info for id, info in self.tests.items() if id not in self.not_passed}
         report = self.report = _report.Report(now, self.config.rootpath, tests)
         outcome = report.outcome
         if session.exitstatus in (pytest.ExitCode.INTERRUPTED, pytest.ExitCode.INTERNAL_ERROR):
             outcome.problem = "the normal run was stopped early"
         elif tests:
-            started = time.monotonic()
+            normal_run_seconds = self.start.seconds_since()
             moments, report.past_dates = _dates.resolve(self.specs, now)
             if not moments:
                 outcome.problem = "all of the chosen dates have gone by"
             else:
-                runner = self._make_runner(started - self.started)
+                runner = self._make_runner(normal_run_seconds)
                 try:
                     report.outcome = outcome = self._find(runner, now, moments, list(tests))
                 except KeyboardInterrupt:
@@ -182,7 +213,7 @@ class Finder:
                     session.exitstatus = pytest.ExitCode.INTERRUPTED
                 report.reruns = runner.count
                 report.dates_not_needed = len(outcome.tried) < len(moments)
-            report.seconds = time.monotonic() - started
+            report.seconds = self.start.seconds_since() - normal_run_seconds
 
         if self.json_path:
             try:
@@ -201,8 +232,10 @@ class Finder:
             args=config.invocation_params.args,
             cwd=config.invocation_params.dir,
             sys_path=_SYS_PATH,
+            environ=self.start.environ,
             timeout=self.timeout or max(300, 10 * normal_run_seconds),
             extra_args=["--no-cov"] if config.pluginmanager.hasplugin("_cov") else [],
+            has_cache=config.pluginmanager.hasplugin("cacheprovider"),
             workers=getattr(config.option, "numprocesses", None) or 0,
             collected=sorted(self.collected, key=lambda test: self.positions.get(test, 0)),
         )

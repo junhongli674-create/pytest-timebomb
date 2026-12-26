@@ -62,6 +62,9 @@ The test failed with the clock on 29 February 2028, so the plugin searched the d
 which it fails. The other test uses a date too, but it can't go wrong, so it isn't reported. Each rerun starts at the
 current time of day, so you will see another time than 09:30.
 
+When the same error at the same location affects several tests at the same time, the terminal shows the
+first three test names and how many more share that error. The total and JSON report still count every test.
+
 To fix a time bomb, work the date out from today:
 
 ```python
@@ -128,9 +131,11 @@ jobs:
       - run: pytest --timebomb
 ```
 
-The job fails if there is a time bomb, and each one is also shown as an error next to the test.
+The job fails if there is a time bomb, and each one is also shown as an error next to the test. GitHub shows no more than
+ten of these for each step, but the log has them all.
+
 The job summary lists each failing test, the first date it fails and the error. Accepted time bombs appear
-separately with their reasons. If none are found, the summary lists the dates tried.
+separately with their reasons. If no time bombs are found, the summary lists the dates tried.
 
 ## Choosing dates
 
@@ -145,6 +150,7 @@ pytest --timebomb-at defaults --timebomb-at year-end
 | --- | --- |
 | `tomorrow`, `10d`, `2w`, `6m`, `1y` | That far from now |
 | `leap-day` | The next 29 February |
+| `month-end` | The last minute of the month |
 | `year-end` | The last minute of the year |
 | `dst:Europe/London` | 30 minutes before and after each of the next two clock changes in that time zone |
 | `2030-01-31`, `2030-01-31T18:00` | A fixed date, which is skipped once it has gone by |
@@ -225,12 +231,17 @@ The code can be 0 when some tests couldn't be checked on every date. The last li
 
 - The clock only moves inside Python. Databases, other servers and other programs still use the real time. A test that
   compares one of those with Python's clock can be reported by mistake.
+- HTTPS certificates are checked with the real time too, because Python leaves that to OpenSSL. A test that connects with
+  a certificate that is about to expire isn't found.
 - Files that a test writes also get the real date. A test that fails only because of that isn't reported, unless it
   reads the date with `os.scandir()` or something else that doesn't go through `os.stat()`.
 - Only failures on the dates it tries are found. A test that fails only on Sundays can be missed.
 - The search for the first day assumes that a test keeps failing once it starts. If it fails on and off, the date shown
   is a day on which it fails, but maybe not the first.
 - If a test crashes Python or hangs on a later date, the check stops there and says which test was running.
+- Your tests run several more times, so anything they write outside pytest's temporary folders is written again. The same
+  goes for reports from other plugins, such as an HTML report. pytest's own reports, log file and cache are left alone. If
+  this is a problem, use a separate command for `pytest --timebomb`.
 - Tests that pytest can't find on a later date, because their parameters depend on today's date, are listed as not
   checked. If the number of parameters stays the same, they are matched by position.
 - It only checks Python tests that run under pytest.

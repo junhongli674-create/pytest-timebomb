@@ -22,12 +22,15 @@ from pytest_timebomb._search import RunError, RunResult
 class Runner:
     """Repeats the user's pytest command at other dates."""
 
-    args: Sequence[str]
+    args: Sequence[str | os.PathLike[str]]
     cwd: Path
     sys_path: Sequence[str]
+    environ: Mapping[str, str]
     timeout: float
     """The most seconds that one rerun may take."""
     extra_args: Sequence[str] = ()
+    has_cache: bool = True
+    """Whether pytest's cache is on. If it's off, its setting doesn't exist."""
     workers: int = 0
     """How many pytest-xdist workers the normal run used."""
     collected: Sequence[str] = ()
@@ -59,7 +62,7 @@ class Runner:
                     exit_code = subprocess.run(
                         [sys.executable, _child.__file__, str(job_path)],
                         cwd=self.cwd,
-                        env=_environment(when, move_files),
+                        env=_environment(self.environ, when, move_files),
                         stdin=subprocess.DEVNULL,
                         stdout=output_file,
                         stderr=subprocess.STDOUT,
@@ -87,24 +90,25 @@ class Runner:
         """Return the user's arguments, plus ours to leave their files alone."""
         ours = [
             *self.extra_args,
-            # Keep out of pytest's cache, so that --last-failed still works afterwards, and
-            # out of its temporary folders, because it only keeps the last three.
-            *("-o", f"cache_dir={folder / 'cache'}"),
+            # Keep out of pytest's temporary folders, because it only keeps the last three.
             f"--basetemp={folder / 'tmp'}",
         ]
+        if self.has_cache:
+            # Leave the cache alone too, so that --last-failed still works afterwards.
+            ours += ["-o", f"cache_dir={folder / 'cache'}"]
         if self.workers > test_count:
             # The others would have nothing to do, and starting them takes time.
             ours.append(f"-n{test_count}")
-        args = list(self.args)
+        args = [os.fspath(arg) for arg in self.args]
         # Anything after "--" is a file name.
         end = args.index("--") if "--" in args else len(args)
         return [*args[:end], *ours, *args[end:]]
 
 
-def _environment(when: datetime, move_files: bool) -> dict[str, str]:
+def _environment(environ: Mapping[str, str], when: datetime, move_files: bool) -> dict[str, str]:
     # Stop coverage.py from measuring the reruns, which would mix them into the user's results.
     skip = ("COVERAGE_PROCESS_", "COV_CORE_")
-    environment = {key: value for key, value in os.environ.items() if not key.startswith(skip)}
+    environment = {key: value for key, value in environ.items() if not key.startswith(skip)}
     environment[_clock.ENV_VAR] = repr(when.timestamp())
     environment[_files.ENV_VAR] = "1" if move_files else ""
     return environment
@@ -128,7 +132,7 @@ def read_results(
     if not finished and exit_code == pytest.ExitCode.USAGE_ERROR:
         # The same command worked before, so this is most likely a conftest.py that can't be
         # imported on this date. No test can run, so they all fail.
-        return RunResult(failed=dict.fromkeys(tests, tail))
+        return RunResult(failed=dict.fromkeys(tests, tail), start_error=tail)
     broken = (pytest.ExitCode.INTERRUPTED, pytest.ExitCode.INTERNAL_ERROR)
     if not finished or entries[-1]["exitstatus"] in broken:
         raise RunError(

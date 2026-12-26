@@ -57,12 +57,29 @@ the plugin treated it as flaky, which it is on those dates.
 - **A time bomb could be missed if a plugin shuffles the tests** and their IDs contain today's date, because they were
   matched up in the wrong order.
 
+Later, a second look at the finished plugin tried odd projects that the tests above don't cover. These problems were
+fixed, each with a test:
+
+- **A test that froze the clock and never unfroze it made the check useless.** The dates to try were worked out from the
+  frozen clock, so they were in the past, and the plugin said that it had found nothing. A test that changed an
+  environment variable and didn't change it back could also hide a time bomb.
+- **A test with a skipped subtest wasn't checked**, and nothing said so.
+- **If pytest couldn't start a second time, the exit code was 0**, as if all was well. It's now 11, with pytest's message.
+- With `-p no:cacheprovider --strict-config`, none of the tests could be checked.
+- With `--exitfirst`, tests with today's date in their IDs could be mixed up.
+- pytest's `--log-file` was overwritten by the reruns, and `--pastebin` would have uploaded each of them.
+- `pytest.main([Path("tests")])` with `--timebomb` crashed.
+- For an error caused by another error, the message shown was the first one, but the line number was the last one's.
+  Exception groups had no message at all.
+
 ## Known limitations
 
 - A test that only fails on dates that weren't tried is missed. The sample suite has one that fails on the 13th of each
   month.
 - If a test fails on and off, the date shown may not be the first. In the sample suite, one that first fails on
   29 January is reported for 31 October.
+- Certificates are checked with the real time. With the clock moved to 2030, Python's `ssl` module still accepted a
+  certificate that was valid for only 30 days. This was tried by hand on Linux.
 - A test that compares Python's clock with another program's, or reads a new file's date with `os.scandir()`, is
   still reported by mistake. `test_known_false_alarms` shows both.
 

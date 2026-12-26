@@ -13,7 +13,7 @@ DEFAULT_SPECS = ("tomorrow", "1m", "1y", "leap-day")
 MAX_YEARS = 100
 
 HELP = (
-    "tomorrow, 10d, 2w, 6m, 1y, leap-day, year-end, dst:Europe/London, 2030-01-31, "
+    "tomorrow, 10d, 2w, 6m, 1y, leap-day, month-end, year-end, dst:Europe/London, 2030-01-31, "
     "2030-01-31T18:00 or defaults"
 )
 
@@ -47,6 +47,17 @@ def next_leap_day(start: datetime) -> datetime:
             if leap_day > start:
                 return leap_day
         year += 1
+
+
+def next_month_end(start: datetime) -> datetime:
+    """Return the start of the next last minute of a month."""
+    last_day = calendar.monthrange(start.year, start.month)[1]
+    end = datetime(start.year, start.month, last_day, 23, 59)
+    if end > start:
+        return end
+    next_month = add_months(datetime(start.year, start.month, 1), 1)
+    next_last_day = calendar.monthrange(next_month.year, next_month.month)[1]
+    return datetime(next_month.year, next_month.month, next_last_day, 23, 59)
 
 
 def next_year_end(start: datetime) -> datetime:
@@ -112,6 +123,8 @@ def parse(spec: str, now: datetime) -> list[Moment]:
         return [Moment("tomorrow", now + timedelta(days=1))]
     if spec == "leap-day":
         return [Moment("next 29 February", next_leap_day(now))]
+    if spec == "month-end":
+        return [Moment("last minute of the month", next_month_end(now))]
     if spec == "year-end":
         return [Moment("last minute of the year", next_year_end(now))]
 
